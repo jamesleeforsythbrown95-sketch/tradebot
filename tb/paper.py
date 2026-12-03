@@ -146,7 +146,14 @@ class PaperTrader:
         df = df[df["ts"] + TF_MS[tf] <= now]                       # closed bars only
         if len(df) < 50:
             return
-        price = self._price(sym, float(df["close"].iloc[-1]))
+        # SAFETY: never trade on out-of-date prices (e.g. while history is still downloading).
+        # Candles stale -> no new signals. No fresh live price either -> do nothing at all.
+        candles_stale = now - (int(df["ts"].iloc[-1]) + TF_MS[tf]) > 2 * TF_MS[tf]
+        tick = self.store.ticker(ex, sym)
+        tick_fresh = bool(tick and tick[1] and 0 <= now - tick[0] < 120_000)
+        if candles_stale and not tick_fresh:
+            return
+        price = tick[1] if tick_fresh else float(df["close"].iloc[-1])
 
         equity = p["cash"] + p["qty"] * price
         day = _utc_day(now)
@@ -169,7 +176,7 @@ class PaperTrader:
 
         # 2) new closed bar -> evaluate the strategy
         last_ts = int(df["ts"].iloc[-1])
-        if last_ts > (p["last_bar_ts"] or 0):
+        if last_ts > (p["last_bar_ts"] or 0) and not candles_stale:
             target = int(make_target(s["strategy"], df, s.get("params", {})).iloc[-1])
             a = float(atr(df).iloc[-1])
             with self.store.conn() as c:

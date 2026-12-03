@@ -68,9 +68,14 @@ def lab_service(store, cfg):
             if reports and "strategy_summary" not in open(reports[-1]).read(2_000_000):
                 age_days = 1e9          # old single-coin report -> run the multi-coin Lab now
             requested = store.control("lab_request", "0") == "1"
-            syms = active_symbols(store, cfg)
+            uni = store.universe()
+            syms = [u["symbol"] for u in uni] or active_symbols(store, cfg)
             ready = sum((store.last_candle_ts(cfg["exchange"], s, "1h") or 0) > now_ms() - 3 * 3_600_000 for s in syms)
-            data_ok = ready >= 0.8 * len(syms) or time.time() - started > 3 * 3600
+            # wait for the coin list AND its price history before testing (fallback after 6h)
+            data_ok = (bool(uni) and ready >= 0.8 * len(syms)) or time.time() - started > 6 * 3600
+            # coin list changed since the last run -> retest
+            if reports and uni and store.universe_age_days() * 86400 < time.time() - os.path.getmtime(reports[-1]):
+                age_days = 1e9
             if requested or (age_days >= cfg["lab"]["every_days"] and data_ok):
                 store.set_control("lab_request", "0")
                 store.set_control("lab_status", "running: starting")
