@@ -1,0 +1,25 @@
+# One command starts everything:  docker compose up -d --build
+# Services restart automatically if they crash or the server reboots.
+services:
+  recorder:
+    build: .
+    command: python -m tb.cli record
+    env_file: .env
+    volumes: ["./data:/app/data", "./reports:/app/reports", "./config.yaml:/app/config.yaml"]
+    restart: unless-stopped
+
+  paper:
+    build: .
+    command: python -m tb.cli paper
+    env_file: .env
+    volumes: ["./data:/app/data", "./reports:/app/reports", "./config.yaml:/app/config.yaml"]
+    restart: unless-stopped
+    depends_on: [recorder]
+
+  dashboard:
+    build: .
+    command: streamlit run dashboard.py --server.port 8501 --server.address 0.0.0.0 --server.headless true
+    env_file: .env
+    ports: ["8501:8501"]
+    volumes: ["./data:/app/data", "./reports:/app/reports", "./config.yaml:/app/config.yaml"]
+    restart: unless-stopped

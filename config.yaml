@@ -1,0 +1,38 @@
+# ---------------------------------------------------------------
+# Tradebot configuration. Edit this file, then restart services.
+# Secrets (passwords, Telegram token) go in .env, never here.
+# ---------------------------------------------------------------
+
+exchange: binance            # any ccxt exchange id (binance, kraken, coinbase, ...)
+symbols: [BTC/USDT, ETH/USDT]
+timeframes: ["1m", "1h"]     # 1m feeds the live view; 1h is what strategies trade on
+backfill_days: 1095          # ~3 years of history on first run (1h). 1m is capped below.
+backfill_days_1m: 30
+
+db_path: data/tradebot.db
+reports_dir: reports
+
+# Realistic trading costs - applied in backtests AND paper trading
+costs:
+  fee_rate: 0.001            # 0.1% per side (Binance spot taker)
+  slippage_bps: 5            # 0.05% worse fill than the quoted price
+
+# Hard risk rules. The learning loop may NEVER change these.
+risk:
+  risk_per_trade: 0.01       # lose at most 1% of equity if the stop is hit
+  max_position_pct: 0.50     # never put more than 50% of equity in one position
+  max_drawdown: 0.15         # strategy halts if equity falls 15% from its peak
+  daily_loss_limit: 0.03     # no new entries after losing 3% in a day (UTC)
+  stop_atr_mult: 2.5         # protective stop distance = 2.5 x ATR
+
+paper:
+  starting_cash: 10000
+  poll_seconds: 15
+  # Each entry is one independent paper portfolio
+  strategies:
+    - {name: breakout_btc,  strategy: breakout,       symbol: BTC/USDT, timeframe: 1h, params: {lookback: 48, vol_mult: 1.5, exit_lookback: 24}}
+    - {name: trend_btc,     strategy: ma_cross,       symbol: BTC/USDT, timeframe: 1h, params: {fast: 24, slow: 120}}
+    - {name: meanrev_eth,   strategy: mean_reversion, symbol: ETH/USDT, timeframe: 1h, params: {lookback: 48, entry_z: 2.0, trend_len: 200}}
+
+recorder:
+  poll_seconds: 10

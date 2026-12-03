@@ -1,0 +1,10 @@
+.env
+data/*
+!data/.gitkeep
+reports/*
+!reports/.gitkeep
+backups/
+__pycache__/
+*.pyc
+*.db
+*.db-*
