@@ -181,6 +181,7 @@ def grade(oos: dict, hold: dict) -> dict:
         "holdout_positive": hold["total_return"] > 0,
         "holdout_not_halted": not hold["halted"],
     }
+    checks = {k: bool(v) for k, v in checks.items()}   # plain bools (numpy bools break JSON)
     return {"promote_to_paper": all(checks.values()), "checks": checks}
 
 

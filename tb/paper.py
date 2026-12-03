@@ -13,6 +13,7 @@ from . import alerts
 from . import risk as R
 from .config import TF_MS
 from .indicators import atr
+from .report import maybe_send_daily
 from .storage import Store, now_ms
 from .strategies import NICE_NAMES, make_target
 from .universe import cfg_for
@@ -217,5 +218,9 @@ class PaperTrader:
                     self.step(s)
                 except Exception as e:
                     self.store.event("error", s["name"], f"{type(e).__name__}: {e}"[:500])
+            try:
+                maybe_send_daily(self.store, self.cfg)
+            except Exception as e:
+                self.store.event("warn", "alerts", f"Daily summary failed: {type(e).__name__}: {e}"[:300])
             self.store.heartbeat("paper", {"strategies": len(strats)})
             time.sleep(self.cfg["paper"]["poll_seconds"])

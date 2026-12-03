@@ -139,7 +139,7 @@ with top_r:
             st.rerun()
 
 t_home, t_coins, t_strats, t_lab, t_log, t_help = st.tabs(
-    ["🏠 Home", "🪙 Coins", "🤖 Strategies", "🧪 Lab", "📜 Activity", "❓ Help"])
+    ["🏠 Home", "🪙 Coins", "🤖 Strategies", "🧪 Lab", "📜 Activity", "📋 Report & Help"])
 
 
 # =========================== HOME ===========================
@@ -370,7 +370,7 @@ def lab():
                             format_func=lambda i: f"{rows[i]['Coin']} · {rows[i]['Strategy']}")
         r = rep["results"][pick]
         for k, ok in r["verdict"]["checks"].items():
-            st.markdown(f"{'✅' if ok else '❌'} {GATE_TEXT.get(k, k)}")
+            st.markdown(f"{'✅' if ok in (True, 'True') else '❌'} {GATE_TEXT.get(k, k)}")
         st.line_chart(pd.Series(r["oos_equity"]), height=220)
         st.caption("Balance of $10,000 through the out-of-sample test periods.")
 
@@ -391,7 +391,25 @@ def activity():
 
 
 # =========================== HELP ===========================
+def report_box():
+    from tb.report import claude_report, daily_summary
+    st.markdown("#### 📋 Copy report for Claude")
+    st.caption("A text summary of everything (trades, strategies, Lab results, problems). Contains no passwords or keys. "
+               "Tap the copy icon in the box's top-right corner, then paste it into your Claude chat.")
+    hours = st.segmented_control("Period", [24, 72, 168], default=24,
+                                 format_func=lambda h: {24: "Last day", 72: "3 days", 168: "Week"}[h]) or 24
+    text = claude_report(store, cfg, hours)
+    st.code(text, language=None, wrap_lines=True, height=320)
+    c1, c2 = st.columns(2)
+    c1.download_button("Download as file", text, file_name="tradebot_report.txt", width="stretch")
+    if c2.button("Send daily summary to Telegram now", width="stretch"):
+        from tb import alerts
+        st.toast("Sent ✅" if alerts.send(daily_summary(store, cfg)) else "Telegram not set up (check .env)")
+
+
 def help_tab():
+    report_box()
+    st.divider()
     st.markdown(f"""
 #### How this works
 1. **Recorder** follows the top {cfg['universe']['size']} coins and saves every price into its own database.

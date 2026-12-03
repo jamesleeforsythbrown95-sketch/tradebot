@@ -1,0 +1,194 @@
+"""Plain-text reports: a detailed one to paste into Claude for analysis, and a short
+daily summary for Telegram. Contains NO passwords, keys or tokens."""
+import glob
+import json
+import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from .storage import Store, now_ms
+from .strategies import NICE_NAMES
+
+DAY = 86_400_000
+STATUS = {0: "active", 1: "HALTED", 2: "retired"}
+
+
+def _auto(cfg):
+    try:
+        return {s["name"]: s for s in json.load(open(os.path.join(cfg["reports_dir"], "paper_auto.json")))["strategies"]}
+    except (FileNotFoundError, json.JSONDecodeError, KeyError):
+        return {}
+
+
+def _latest_lab(cfg):
+    files = sorted(glob.glob(f"{cfg['reports_dir']}/lab_*.json"))
+    if not files:
+        return None, None
+    try:
+        return json.load(open(files[-1])), os.path.getmtime(files[-1])
+    except json.JSONDecodeError:
+        return None, None
+
+
+def _price(store, cfg, sym, fallback):
+    t = store.ticker(cfg["exchange"], sym)
+    return t[1] if t and t[1] else fallback
+
+
+def gather(store: Store, cfg: dict, hours: int = 24) -> dict:
+    now, since = now_ms(), now_ms() - hours * 3_600_000
+    start = float(cfg["paper"]["starting_cash"])
+    auto = _auto(cfg)
+    pf = store.query("SELECT * FROM portfolio")
+    fills = store.query("SELECT * FROM fills ORDER BY id")
+    eq_then = store.query("SELECT strategy, equity FROM equity e WHERE ts = (SELECT MAX(ts) FROM equity "
+                          "WHERE strategy = e.strategy AND ts <= ?)", (since,))
+    then = dict(zip(eq_then.strategy, eq_then.equity))
+
+    strats = []
+    for r in pf.itertuples():
+        px = _price(store, cfg, r.symbol, r.entry_price or 0)
+        eq = r.cash + r.qty * px
+        f = fills[fills.strategy == r.strategy]
+        buys, sells = f[f.side == "buy"].price.tolist(), f[f.side == "sell"].price.tolist()
+        meta = auto.get(r.strategy, {})
+        key = meta.get("strategy") or r.strategy.rsplit("_", 1)[0]
+        strats.append({"name": r.strategy, "kind": NICE_NAMES.get(key, key), "coin": r.symbol.split("/")[0],
+                       "status": STATUS.get(r.halted, "?"), "lab_status": meta.get("status", "-"),
+                       "params": meta.get("params"), "equity": eq, "pnl": eq - start,
+                       "pnl_period": eq - then.get(r.strategy, start), "holding": r.qty > 0,
+                       "entry": r.entry_price, "price": px, "stop": r.stop,
+                       "trades": len(sells), "wins": sum(s > b for b, s in zip(buys, sells)),
+                       "trades_period": int((f.ts >= since).sum())})
+
+    recent = fills[fills.ts >= since]
+    events = store.query("SELECT ts, level, source, message FROM events WHERE ts >= ? ORDER BY id", (since,))
+    hb = store.query("SELECT service, ts FROM heartbeats")
+    lab, lab_mtime = _latest_lab(cfg)
+    return {"now": now, "hours": hours, "start": start, "strats": strats, "recent_fills": recent,
+            "events": events, "heartbeats": hb, "lab": lab, "lab_mtime": lab_mtime,
+            "coins": len(store.universe()), "kill": store.control("kill_switch", "0") == "1",
+            "lab_status": store.control("lab_status", "idle")}
+
+
+def _t(ms, tz="Pacific/Auckland", fmt="%d %b %H:%M"):
+    return datetime.fromtimestamp(ms / 1000, ZoneInfo(tz)).strftime(fmt)
+
+
+def claude_report(store: Store, cfg: dict, hours: int = 24) -> str:
+    """Detailed report for pasting into Claude."""
+    d = gather(store, cfg, hours)
+    s = d["strats"]
+    live = [x for x in s if x["status"] != "retired"]
+    L = [f"TRADEBOT REPORT · {_t(d['now'], fmt='%a %d %b %Y %H:%M')} NZT · last {hours}h · PAPER MODE",
+         "",
+         "== SYSTEM ==",
+         f"Kill switch: {'ON' if d['kill'] else 'off'} · Coins followed: {d['coins']} · Lab: {d['lab_status']}"]
+    for r in d["heartbeats"].itertuples():
+        L.append(f"  {r.service}: last heartbeat {(d['now'] - r.ts) / 60000:.0f} min ago")
+
+    tot = sum(x["pnl"] for x in s)
+    per = sum(x["pnl_period"] for x in live)
+    L += ["", "== PORTFOLIO ==",
+          f"Total P&L: ${tot:,.2f} ({tot / (d['start'] * max(len(s), 1)):+.2%} of ${d['start'] * len(s):,.0f})",
+          f"P&L last {hours}h: ${per:,.2f}",
+          f"Strategies: {len(live)} running, {len(s) - len(live)} retired · open trades: {sum(x['holding'] for x in s)}"
+          f"/{cfg['risk']['max_open_positions']}"]
+
+    L += ["", "== STRATEGIES (paper) =="]
+    for x in sorted(s, key=lambda x: -x["pnl"]):
+        wr = f"{x['wins']}/{x['trades']} wins" if x["trades"] else "no closed trades"
+        pos = (f" · HOLDING entry {x['entry']:.6g} now {x['price']:.6g} ({x['price'] / x['entry'] - 1:+.2%}) stop {x['stop']:.6g}"
+               if x["holding"] and x["entry"] else "")
+        L.append(f"- {x['name']} [{x['kind']} on {x['coin']}] {x['status']}, lab={x['lab_status']} · "
+                 f"P&L ${x['pnl']:,.2f} (last {hours}h ${x['pnl_period']:,.2f}) · {wr}{pos}")
+        if x["params"]:
+            L.append(f"    params: {json.dumps(x['params'])}")
+
+    L += ["", f"== TRADES (last {hours}h) =="]
+    if d["recent_fills"].empty:
+        L.append("none")
+    for f in d["recent_fills"].itertuples():
+        L.append(f"- {_t(f.ts)} {f.side.upper()} {f.symbol} @ {f.price:.6g} · {f.strategy} · {f.reason}")
+
+    lab = d["lab"]
+    L += ["", "== LATEST STRATEGY LAB =="]
+    if not lab:
+        L.append("no Lab runs yet")
+    else:
+        L.append(f"Run: {_t(d['lab_mtime'] * 1000)} NZT · tests: {len(lab.get('results', []))} · "
+                 f"skipped (short history): {len(lab.get('skipped_not_enough_history', []))}")
+        for x in lab.get("strategy_summary", []):
+            L.append(f"- {x['name']}: passed {x['coins_passed']}/{x['coins_tested']} coins · profitable on "
+                     f"{x['coins_profitable']} · beat holding on {x['coins_beat_hold']} · median Sharpe "
+                     f"{x['median_sharpe']} · median return {x['median_return']:+.1%}")
+        top = sorted(lab.get("results", []), key=lambda r: -r["out_of_sample"]["sharpe"])[:10]
+        L.append("Top 10 tests by out-of-sample Sharpe:")
+        for r in top:
+            o, h = r["out_of_sample"], r["holdout"]
+            failed = [k for k, v in r["verdict"]["checks"].items() if v not in (True, "True")]
+            L.append(f"  {r['symbol']} {r['strategy']}: OOS {o['total_return']:+.1%} sharpe {o['sharpe']} maxDD "
+                     f"{o['max_drawdown']:.1%} trades {o['trades']} vs hold {o.get('buy_hold_return', 0):+.1%} · "
+                     f"holdout {h['total_return']:+.1%} · {'PASS' if not failed else 'failed: ' + ', '.join(failed)}")
+
+    ev = d["events"]
+    L += ["", f"== RISK DECISIONS & PROBLEMS (last {hours}h) =="]
+    for lvl, name in (("risk", "Risk decisions"), ("warn", "Warnings"), ("error", "Errors")):
+        e = ev[ev.level == lvl]
+        L.append(f"{name}: {len(e)}")
+        for m in e.message.tail(5):
+            L.append(f"  - {m[:200]}")
+    L += ["", "Config: " + json.dumps({"risk": cfg["risk"], "costs": cfg["costs"]})]
+    return "\n".join(L)
+
+
+def daily_summary(store: Store, cfg: dict) -> str:
+    """Short morning recap for Telegram (well under Telegram's 4096-character limit)."""
+    d = gather(store, cfg, 24)
+    s = d["strats"]
+    live = [x for x in s if x["status"] != "retired"]
+    per = sum(x["pnl_period"] for x in live)
+    tot = sum(x["pnl"] for x in s)
+    L = [f"☀️ Tradebot daily summary · {_t(d['now'], fmt='%a %d %b')}", "(paper trading, no real money)", "",
+         f"{'📈' if per >= 0 else '📉'} Last 24h: ${per:+,.2f}",
+         f"💰 Total since start: ${tot:+,.2f}",
+         f"🤖 {len(live)} {'strategy' if len(live) == 1 else 'strategies'} running · {sum(x['holding'] for x in s)} open trades",
+         f"🔁 {len(d['recent_fills'])} trades in the last 24h"]
+    movers = sorted([x for x in live if x["pnl_period"]], key=lambda x: -x["pnl_period"])
+    if movers:
+        b, w = movers[0], movers[-1]
+        L.append(f"🏆 Best: {b['kind']} on {b['coin']} (${b['pnl_period']:+,.2f})")
+        if w is not b:
+            L.append(f"🥶 Worst: {w['kind']} on {w['coin']} (${w['pnl_period']:+,.2f})")
+    halted = [x for x in live if x["status"] == "HALTED"]
+    if halted:
+        L.append(f"⚠️ Halted (needs your review): {', '.join(x['name'] for x in halted)}")
+    ev = d["events"]
+    nerr, nwarn = int((ev.level == "error").sum()), int((ev.level == "warn").sum())
+    stale = [r.service for r in d["heartbeats"].itertuples() if d["now"] - r.ts > 10 * 60_000]
+    if stale:
+        L.append(f"🚨 Not responding: {', '.join(stale)}")
+    L.append(f"{'✅ No problems' if not (nerr or nwarn or stale) else f'🔧 {nerr} errors, {nwarn} warnings (see Activity tab)'}")
+    if d["kill"]:
+        L.append("🛑 Kill switch is ON: no trading")
+    if d["lab_mtime"]:
+        lab = d["lab"] or {}
+        npass = sum(r["verdict"]["promote_to_paper"] for r in lab.get("results", []))
+        L.append(f"🧪 Last Lab run: {_t(d['lab_mtime'] * 1000, fmt='%d %b')} · {npass} passed")
+    L += ["", "Want a deeper look? Dashboard → 📋 Report & Help → copy the report into Claude."]
+    return "\n".join(L)
+
+
+def maybe_send_daily(store: Store, cfg: dict):
+    """Called from the paper trader loop: sends the summary once a day at the set local hour."""
+    from . import alerts
+    a = cfg.get("alerts", {})
+    if not a.get("daily_summary", True):
+        return
+    tz = ZoneInfo(a.get("timezone", "Pacific/Auckland"))
+    local = datetime.now(tz)
+    today = local.strftime("%Y-%m-%d")
+    if local.hour >= a.get("daily_summary_hour", 8) and store.control("daily_summary_sent") != today:
+        store.set_control("daily_summary_sent", today)
+        if alerts.send(daily_summary(store, cfg)):
+            store.event("info", "alerts", "Daily summary sent to Telegram")
