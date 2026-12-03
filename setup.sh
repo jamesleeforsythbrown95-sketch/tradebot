@@ -1,4 +1,5 @@
 #!/bin/bash
+export HOME=${HOME:-/root}
 # One-shot server setup for Tradebot (Ubuntu 24.04). Safe to run more than once.
 #   curl -fsSL https://raw.githubusercontent.com/jamesleeforsythbrown95-sketch/tradebot/main/setup.sh | bash
 set -e
@@ -26,10 +27,13 @@ if [ -d "$DIR/.git" ]; then git -C "$DIR" pull -q; else git clone -q "$REPO" "$D
 cd "$DIR"
 if [ ! -f .env ]; then
   cp .env.example .env
-  PW=""
-  while [ ${#PW} -lt 8 ]; do
-    read -r -p "Choose a dashboard password (8+ characters): " PW < /dev/tty
-  done
+  PW="${TB_PASSWORD:-}"
+  if [ -z "$PW" ] && [ -e /dev/tty ] && (exec < /dev/tty) 2>/dev/null; then
+    while [ ${#PW} -lt 8 ]; do
+      read -r -p "Choose a dashboard password (8+ characters): " PW < /dev/tty
+    done
+  fi
+  [ -n "$PW" ] || PW=$(openssl rand -hex 8)   # unattended fallback; see .env
   sed -i "s|^DASHBOARD_PASSWORD=.*|DASHBOARD_PASSWORD=$PW|" .env
 fi
 
