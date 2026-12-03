@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS events(
   id INTEGER PRIMARY KEY, ts INTEGER, level TEXT, source TEXT, message TEXT);
 CREATE TABLE IF NOT EXISTS controls(key TEXT PRIMARY KEY, value TEXT, updated INTEGER);
 CREATE TABLE IF NOT EXISTS heartbeats(service TEXT PRIMARY KEY, ts INTEGER, info TEXT);
+CREATE TABLE IF NOT EXISTS universe(
+  symbol TEXT PRIMARY KEY, rank INTEGER, quote_volume REAL, slippage_bps REAL,
+  active INTEGER, updated INTEGER);
+CREATE TABLE IF NOT EXISTS funding(
+  exchange TEXT, symbol TEXT, ts INTEGER, rate REAL, PRIMARY KEY(exchange, symbol, ts));
 """
 
 
@@ -116,6 +121,47 @@ class Store:
         with self.conn() as c:
             r = c.execute("SELECT value FROM controls WHERE key=?", (key,)).fetchone()
         return r[0] if r else default
+
+    # ---- coin universe ---------------------------------------------------
+    def set_universe(self, rows):
+        """rows: list of dicts(symbol, rank, quote_volume, slippage_bps)."""
+        with self.conn() as c:
+            c.execute("UPDATE universe SET active=0")
+            c.executemany("INSERT OR REPLACE INTO universe VALUES(?,?,?,?,1,?)",
+                          [(r["symbol"], r["rank"], r["quote_volume"], r["slippage_bps"], now_ms()) for r in rows])
+
+    def universe(self, active_only=True) -> list[dict]:
+        with self.conn() as c:
+            c.row_factory = lambda cur, row: {d[0]: v for d, v in zip(cur.description, row)}
+            q = "SELECT * FROM universe" + (" WHERE active=1" if active_only else "") + " ORDER BY rank"
+            return c.execute(q).fetchall()
+
+    def universe_age_days(self) -> float:
+        with self.conn() as c:
+            r = c.execute("SELECT MAX(updated) FROM universe WHERE active=1").fetchone()
+        return (now_ms() - r[0]) / 86_400_000 if r and r[0] else float("inf")
+
+    # ---- funding rates (perpetual futures; free crowd-positioning data) --
+    def upsert_funding(self, exchange, symbol, rows):
+        with self.conn() as c:
+            c.executemany("INSERT OR REPLACE INTO funding VALUES(?,?,?,?)",
+                          [(exchange, symbol, int(ts), float(rate)) for ts, rate in rows])
+
+    def last_funding_ts(self, exchange, symbol):
+        with self.conn() as c:
+            return c.execute("SELECT MAX(ts) FROM funding WHERE exchange=? AND symbol=?",
+                             (exchange, symbol)).fetchone()[0]
+
+    def candles_with_funding(self, exchange, symbol, tf, limit=None) -> pd.DataFrame:
+        """Candles plus a 'funding' column (latest known rate at each bar; NaN if none)."""
+        df = self.candles(exchange, symbol, tf, limit=limit)
+        f = self.query("SELECT ts, rate FROM funding WHERE exchange=? AND symbol=? ORDER BY ts", (exchange, symbol))
+        if df.empty or f.empty:
+            df["funding"] = float("nan")
+            return df
+        m = pd.merge_asof(df[["ts"]].reset_index(), f.rename(columns={"rate": "funding"}), on="ts", direction="backward")
+        df["funding"] = m["funding"].to_numpy()
+        return df
 
     def query(self, sql, params=()) -> pd.DataFrame:
         with self.conn() as c:

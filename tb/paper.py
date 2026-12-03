@@ -1,7 +1,11 @@
-"""Live paper trader. Runs every configured strategy on the live feed with fake money,
-using the same strategy functions, cost model and risk manager as the backtester.
-Every decision is stored so live results can later be compared with backtest expectations."""
+"""Live paper trader. Runs strategies on the live feed with fake money, using the same
+strategy code, cost model and risk manager as the backtester.
+
+Which strategies run: pinned ones from config.yaml + whatever the Strategy Lab selected
+(reports/paper_auto.json). Strategies the Lab drops are closed out and retired automatically.
+Every decision is stored so live results can be compared with what the backtest predicted."""
 import json
+import os
 import time
 from datetime import datetime, timezone
 
@@ -10,9 +14,11 @@ from . import risk as R
 from .config import TF_MS
 from .indicators import atr
 from .storage import Store, now_ms
-from .strategies import REGISTRY
+from .strategies import NICE_NAMES, make_target
+from .universe import cfg_for
 
 HISTORY_BARS = 600
+ACTIVE, HALTED, RETIRED = 0, 1, 2
 
 
 def _utc_day(ms):
@@ -22,16 +28,38 @@ def _utc_day(ms):
 class PaperTrader:
     def __init__(self, store: Store, cfg: dict):
         self.store, self.cfg = store, cfg
-        for s in cfg["paper"]["strategies"]:
-            self._ensure(s)
+        self._auto_mtime, self._auto = None, []
 
-    # -- state ------------------------------------------------------------
+    # -- which strategies are live ------------------------------------------
+    def strategies(self):
+        path = os.path.join(self.cfg["reports_dir"], "paper_auto.json")
+        try:
+            m = os.path.getmtime(path)
+            if m != self._auto_mtime:
+                self._auto = json.load(open(path)).get("strategies", [])
+                self._auto_mtime = m
+                self.store.event("info", "paper", f"Loaded {len(self._auto)} strategies chosen by the Lab")
+        except FileNotFoundError:
+            self._auto = []
+        pinned = [{**s, "status": "pinned"} for s in self.cfg["paper"].get("strategies") or []]
+        seen, out = set(), []
+        for s in pinned + self._auto:
+            if s["name"] not in seen:
+                seen.add(s["name"]); out.append(s)
+        return out
+
+    # -- state ----------------------------------------------------------------
     def _ensure(self, s):
         with self.store.conn() as c:
-            if not c.execute("SELECT 1 FROM portfolio WHERE strategy=?", (s["name"],)).fetchone():
+            row = c.execute("SELECT halted FROM portfolio WHERE strategy=?", (s["name"],)).fetchone()
+            if not row:
                 cash = float(self.cfg["paper"]["starting_cash"])
                 c.execute("INSERT INTO portfolio VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                          (s["name"], s["symbol"], cash, 0.0, 0.0, 0.0, cash, "", cash, 0, 0, now_ms()))
+                          (s["name"], s["symbol"], cash, 0.0, 0.0, 0.0, cash, "", cash, ACTIVE, 0, now_ms()))
+            elif row[0] == RETIRED:
+                c.execute("UPDATE portfolio SET halted=? WHERE strategy=?", (ACTIVE, s["name"]))
+        if not row:
+            self.store.event("info", s["name"], f"New paper strategy: {NICE_NAMES.get(s['strategy'], s['strategy'])} on {s['symbol']} ({s.get('status')})")
 
     def _load(self, name):
         with self.store.conn() as c:
@@ -45,45 +73,79 @@ class PaperTrader:
             c.execute(f"UPDATE portfolio SET {','.join(f'{k}=?' for k in cols)} WHERE strategy=?",
                       [p[k] for k in cols] + [p["strategy"]])
 
+    def _price(self, sym, fallback):
+        tick = self.store.ticker(self.cfg["exchange"], sym)
+        return tick[1] if tick and tick[1] and 0 <= now_ms() - tick[0] < 120_000 else fallback
+
     def _fill(self, p, side, qty, price, fee, reason):
         with self.store.conn() as c:
             c.execute("INSERT INTO fills(ts,strategy,symbol,side,qty,price,fee,reason) VALUES(?,?,?,?,?,?,?,?)",
                       (now_ms(), p["strategy"], p["symbol"], side, qty, price, fee, reason))
-        msg = f"[PAPER] {p['strategy']}: {side.upper()} {qty:.6f} {p['symbol']} @ {price:,.2f} ({reason})"
-        self.store.event("trade", p["strategy"], msg)
+        coin = p["symbol"].split("/")[0]
+        if side == "buy":
+            msg = f"🟢 PAPER BUY {coin} @ ${price:,.4g}\n{p['strategy']} · {reason}"
+        else:
+            pnl = (price / p["entry_price"] - 1) if p["entry_price"] else 0
+            msg = f"{'✅' if pnl > 0 else '🔴'} PAPER SELL {coin} @ ${price:,.4g} ({pnl:+.1%})\n{p['strategy']} · {reason}"
+        self.store.event("trade", p["strategy"], msg.replace("\n", " · "))
         alerts.send(msg)
 
-    # -- trading ----------------------------------------------------------
-    def _buy(self, p, price, atr_value):
-        costs, fee = self.cfg["costs"], self.cfg["costs"]["fee_rate"]
-        fill = R.buy_fill(price, costs)
-        qty, stop = R.position_size(p["cash"], fill, atr_value, self.cfg["risk"])
+    # -- portfolio-wide risk ----------------------------------------------------
+    def _book(self):
+        return self.store.query("SELECT strategy, symbol, cash, qty, day_start_equity, halted FROM portfolio")
+
+    def _portfolio_veto(self, name, sym, now):
+        risk, book = self.cfg["risk"], self._book()
+        open_ = book[(book.qty > 0) & (book.strategy != name)]   # exclude self (state not saved yet)
+        if len(open_) >= risk.get("max_open_positions", 99):
+            return f"portfolio already has {len(open_)} open trades (max {risk['max_open_positions']})"
+        if (open_.symbol == sym).sum() >= risk.get("max_positions_per_coin", 99):
+            return f"already holding {sym} in another strategy"
+        live = book[book.halted != RETIRED]
+        if len(live):
+            eq = sum(r.cash + r.qty * self._price(r.symbol, 0) for r in live.itertuples())
+            start = live.day_start_equity.sum()
+            if start > 0 and eq < start * (1 - risk.get("portfolio_daily_loss_limit", 1)):
+                return "whole portfolio hit its daily loss limit"
+        guard = risk.get("btc_crash_guard")
+        if guard:
+            btc = self.store.candles(self.cfg["exchange"], "BTC/USDT", "1h", limit=25)
+            if len(btc) >= 25 and btc.close.iloc[-1] < btc.close.iloc[0] * (1 - guard):
+                return f"BTC crash guard: BTC down {1 - btc.close.iloc[-1] / btc.close.iloc[0]:.1%} in 24h"
+        return None
+
+    # -- trading ----------------------------------------------------------------
+    def _buy(self, p, price, atr_value, cfg):
+        fee = cfg["costs"]["fee_rate"]
+        fill = R.buy_fill(price, cfg["costs"])
+        qty, stop = R.position_size(p["cash"], fill, atr_value, cfg["risk"])
         if qty <= 0:
             return
         qty = min(qty, p["cash"] / (fill * (1 + fee)))
         fee_amt = qty * fill * fee
         p["cash"] -= qty * fill + fee_amt
         p.update(qty=qty, entry_price=fill, stop=stop)
-        self._fill(p, "buy", qty, fill, fee_amt, f"signal; stop {stop:,.2f}")
+        self._fill(p, "buy", qty, fill, fee_amt, f"signal, stop ${stop:,.4g}")
 
-    def _sell(self, p, price, reason):
-        fill = R.sell_fill(price, self.cfg["costs"])
+    def _sell(self, p, price, reason, cfg):
+        fill = R.sell_fill(price, cfg["costs"])
         proceeds = p["qty"] * fill
-        fee_amt = proceeds * self.cfg["costs"]["fee_rate"]
+        fee_amt = proceeds * cfg["costs"]["fee_rate"]
         p["cash"] += proceeds - fee_amt
         self._fill(p, "sell", p["qty"], fill, fee_amt, reason)
         p.update(qty=0.0, entry_price=0.0, stop=0.0)
 
     def step(self, s, now=None):
         now = now or now_ms()
+        self._ensure(s)
         p = self._load(s["name"])
-        ex, sym, tf = self.cfg["exchange"], s["symbol"], s["timeframe"]
-        df = self.store.candles(ex, sym, tf, limit=HISTORY_BARS + 1)
-        df = df[df["ts"] + TF_MS[tf] <= now]                      # closed bars only
+        ex, sym, tf = self.cfg["exchange"], s["symbol"], s.get("timeframe", "1h")
+        cfg = cfg_for(self.cfg, self.store, sym)
+        df = self.store.candles_with_funding(ex, sym, tf, limit=HISTORY_BARS + 1)
+        df = df[df["ts"] + TF_MS[tf] <= now]                       # closed bars only
         if len(df) < 50:
             return
-        tick = self.store.ticker(ex, sym)
-        price = tick[1] if tick and tick[1] and 0 <= now - tick[0] < 120_000 else float(df["close"].iloc[-1])
+        price = self._price(sym, float(df["close"].iloc[-1]))
 
         equity = p["cash"] + p["qty"] * price
         day = _utc_day(now)
@@ -92,35 +154,36 @@ class PaperTrader:
         p["peak_equity"] = max(p["peak_equity"], equity)
         killed = self.store.control("kill_switch", "0") == "1"
 
-        # 1) hard exits: kill switch, max drawdown, protective stop
+        # 1) hard exits
         if p["qty"] > 0 and killed:
-            self._sell(p, price, "KILL SWITCH")
+            self._sell(p, price, "KILL SWITCH", cfg)
         elif p["qty"] > 0 and price <= p["stop"]:
-            self._sell(p, price, "stop")
-        if not p["halted"] and R.drawdown_breached(p["cash"] + p["qty"] * price, p["peak_equity"], self.cfg["risk"]):
+            self._sell(p, price, "stop-loss hit", cfg)
+        if p["halted"] == ACTIVE and R.drawdown_breached(p["cash"] + p["qty"] * price, p["peak_equity"], cfg["risk"]):
             if p["qty"] > 0:
-                self._sell(p, price, "max drawdown - strategy halted")
-            p["halted"] = 1
-            self.store.event("risk", s["name"], "Max drawdown breached: strategy halted until manually reset")
-            alerts.send(f"[RISK] {s['name']} halted: max drawdown breached")
+                self._sell(p, price, "max drawdown - strategy halted", cfg)
+            p["halted"] = HALTED
+            self.store.event("risk", s["name"], "Max drawdown breached: strategy halted until you reset it")
+            alerts.send(f"⚠️ {s['name']} halted: lost 15% from its peak")
 
-        # 2) new closed bar -> evaluate strategy
+        # 2) new closed bar -> evaluate the strategy
         last_ts = int(df["ts"].iloc[-1])
         if last_ts > (p["last_bar_ts"] or 0):
-            target = int(REGISTRY[s["strategy"]](df, **s.get("params", {})).iloc[-1])
+            target = int(make_target(s["strategy"], df, s.get("params", {})).iloc[-1])
             a = float(atr(df).iloc[-1])
             with self.store.conn() as c:
                 c.execute("INSERT INTO signals(ts,strategy,symbol,signal,price,detail) VALUES(?,?,?,?,?,?)",
-                          (last_ts, s["name"], sym, target, price, json.dumps({"atr": round(a, 2)})))
+                          (last_ts, s["name"], sym, target, price, json.dumps({"atr": round(a, 6)})))
             if p["qty"] > 0 and target == 0:
-                self._sell(p, price, "signal exit")
+                self._sell(p, price, "strategy exit signal", cfg)
             elif p["qty"] == 0 and target == 1:
-                blocked = (killed and "kill switch") or (p["halted"] and "halted") or \
-                    (R.daily_loss_breached(p["cash"], p["day_start_equity"], self.cfg["risk"]) and "daily loss limit")
+                blocked = (killed and "kill switch is on") or (p["halted"] and "strategy is halted") or \
+                    (R.daily_loss_breached(p["cash"], p["day_start_equity"], cfg["risk"]) and "strategy daily loss limit") or \
+                    self._portfolio_veto(s["name"], sym, now)
                 if blocked:
-                    self.store.event("risk", s["name"], f"Entry vetoed by risk manager: {blocked}")
+                    self.store.event("risk", s["name"], f"Skipped a buy on {sym}: {blocked}")
                 else:
-                    self._buy(p, price, a)
+                    self._buy(p, price, a, cfg)
             p["last_bar_ts"] = last_ts
 
         equity = p["cash"] + p["qty"] * price
@@ -128,13 +191,31 @@ class PaperTrader:
             c.execute("INSERT OR REPLACE INTO equity VALUES(?,?,?)", (now // 60_000 * 60_000, s["name"], equity))
         self._save(p)
 
+    def retire_dropped(self, live_names):
+        """Close out and retire strategies the Lab no longer selects."""
+        book = self.store.query("SELECT strategy FROM portfolio WHERE halted != ?", (RETIRED,))
+        for name in set(book.strategy) - set(live_names):
+            p = self._load(name)
+            if p["qty"] > 0:
+                df = self.store.candles(self.cfg["exchange"], p["symbol"], "1h", limit=2)
+                px = self._price(p["symbol"], float(df.close.iloc[-1]) if len(df) else p["entry_price"])
+                self._sell(p, px, "retired by the Strategy Lab", cfg_for(self.cfg, self.store, p["symbol"]))
+            p["halted"] = RETIRED
+            self._save(p)
+            self.store.event("info", name, "Retired: no longer selected by the Strategy Lab")
+
     def run_forever(self):
         self.store.event("info", "paper", "Paper trader started")
         while True:
-            for s in self.cfg["paper"]["strategies"]:
+            strats = self.strategies()
+            try:
+                self.retire_dropped([s["name"] for s in strats])
+            except Exception as e:
+                self.store.event("error", "paper", f"retire: {type(e).__name__}: {e}"[:500])
+            for s in strats:
                 try:
                     self.step(s)
                 except Exception as e:
                     self.store.event("error", s["name"], f"{type(e).__name__}: {e}"[:500])
-            self.store.heartbeat("paper")
+            self.store.heartbeat("paper", {"strategies": len(strats)})
             time.sleep(self.cfg["paper"]["poll_seconds"])

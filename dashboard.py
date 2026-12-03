@@ -1,9 +1,8 @@
-"""Real-time dashboard. Run:  streamlit run dashboard.py
+"""Tradebot dashboard. Run:  streamlit run dashboard.py
 Open on your phone at http://<server-ip>:8501 (protect with DASHBOARD_PASSWORD in .env)."""
 import glob
 import json
 import os
-import time
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -11,14 +10,30 @@ import streamlit as st
 
 from tb.config import load_config
 from tb.storage import Store, now_ms
+from tb.strategies import DESCRIPTIONS, NICE_NAMES
 
-st.set_page_config(page_title="Tradebot", page_icon="📈", layout="wide")
+st.set_page_config(page_title="Tradebot", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
 cfg = load_config()
 store = Store(cfg["db_path"])
 EX = cfg["exchange"]
+START = float(cfg["paper"]["starting_cash"])
+GREEN, RED, GREY = "#16a34a", "#dc2626", "#9ca3af"
+
+st.markdown("""<style>
+  .block-container {padding-top: 1.2rem; padding-bottom: 3rem; max-width: 1100px;}
+  div[data-testid="stMetricValue"] {font-size: 1.6rem;}
+  .card {border: 1px solid rgba(128,128,128,.25); border-radius: 14px; padding: 14px 16px; margin-bottom: 10px;}
+  .muted {opacity: .65; font-size: .9rem;}
+  .badge {display:inline-block; padding: 2px 10px; border-radius: 999px; font-size: .8rem; font-weight: 600;}
+  .b-green {background: rgba(22,163,74,.15); color: #16a34a;}
+  .b-amber {background: rgba(217,119,6,.15); color: #d97706;}
+  .b-red {background: rgba(220,38,38,.15); color: #dc2626;}
+  .b-grey {background: rgba(128,128,128,.15); color: #888;}
+  .big {font-size: 1.15rem; font-weight: 600;}
+</style>""", unsafe_allow_html=True)
 
 # ---------- password gate ----------
-QUOTES = " \t\r\n'\"\u2018\u2019\u201c\u201d"
+QUOTES = " \t\r\n'\"‘’“”"
 
 
 def _norm(x: str) -> str:
@@ -41,155 +56,379 @@ if pw and not st.session_state.get("ok"):
     st.stop()
 
 
+# ---------- helpers ----------
 def ago(ms):
     s = (now_ms() - ms) / 1000
-    return f"{s:.0f}s ago" if s < 120 else f"{s/60:.0f}m ago" if s < 7200 else f"{s/3600:.1f}h ago"
+    return "just now" if s < 60 else f"{s/60:.0f} min ago" if s < 3600 else f"{s/3600:.1f} h ago" if s < 172800 else f"{s/86400:.0f} days ago"
 
 
-def fmt_money(x):
-    return f"${x:,.2f}"
+def money(x):
+    return f"-${abs(x):,.2f}" if x < 0 else f"${x:,.2f}"
 
 
-st.title("📈 Tradebot")
-st.caption("PAPER TRADING. No real money is at risk.")
-
-# ---------- kill switch (always visible) ----------
-killed = store.control("kill_switch", "0") == "1"
-c1, c2 = st.columns([3, 1])
-with c1:
-    if killed:
-        st.error("🛑 KILL SWITCH ACTIVE: all positions closed, no new entries.")
-    else:
-        st.success("✅ System running")
-with c2:
-    if st.button("Resume" if killed else "🛑 KILL SWITCH", width="stretch",
-                 type="secondary" if killed else "primary"):
-        store.set_control("kill_switch", "0" if killed else "1")
-        store.event("risk", "dashboard", "Kill switch " + ("released" if killed else "ACTIVATED"))
-        st.rerun()
-
-tab_live, tab_paper, tab_lab, tab_log = st.tabs(["Live market", "Paper trading", "Strategy Lab", "Risk & log"])
+def price_fmt(x):
+    return f"${x:,.2f}" if x >= 1 else f"${x:,.5f}"
 
 
-@st.fragment(run_every="10s")
-def live():
-    hb = store.query("SELECT service, ts FROM heartbeats")
-    cols = st.columns(max(1, len(hb)))
-    for col, (_, r) in zip(cols, hb.iterrows()):
-        fresh = now_ms() - r.ts < 120_000
-        col.metric(r.service, "🟢 live" if fresh else "🔴 stale", ago(r.ts))
-    sym = st.selectbox("Symbol", cfg["symbols"], key="live_sym")
-    tk = store.ticker(EX, sym)
-    df = store.candles(EX, sym, "1m", limit=24 * 60)
-    if tk:
-        chg = (tk[1] / df["close"].iloc[0] - 1) if len(df) else 0
-        st.metric(f"{sym} last price", fmt_money(tk[1]), f"{chg:+.2%} (24h)")
-        st.caption(f"updated {ago(tk[0])}")
-    if len(df):
-        fig = go.Figure(go.Candlestick(x=df.index, open=df.open, high=df.high, low=df.low, close=df.close))
-        fig.update_layout(height=380, margin=dict(l=0, r=0, t=10, b=0), xaxis_rangeslider_visible=False)
-        st.plotly_chart(fig, width="stretch")
+def nz_time(ts_ms):
+    return pd.to_datetime(ts_ms, unit="ms", utc=True).dt.tz_convert("Pacific/Auckland")
 
 
-@st.fragment(run_every="15s")
-def paper():
+def badge(text, kind):
+    return f'<span class="badge b-{kind}">{text}</span>'
+
+
+def last_price(sym):
+    t = store.ticker(EX, sym)
+    return t[1] if t and t[1] else None
+
+
+@st.cache_data(ttl=30)
+def auto_meta():
+    try:
+        d = json.load(open(os.path.join(cfg["reports_dir"], "paper_auto.json")))
+        return {s["name"]: s for s in d.get("strategies", [])}, d.get("created")
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}, None
+
+
+def strat_meta(name):
+    meta, _ = auto_meta()
+    pinned = {s["name"]: {**s, "status": "pinned"} for s in cfg["paper"].get("strategies") or []}
+    m = meta.get(name) or pinned.get(name)
+    key = (m or {}).get("strategy") or name.rsplit("_", 1)[0]
+    return key, (m or {}).get("status", "—"), (m or {}).get("params", {})
+
+
+STATUS_BADGE = {"promoted": ("Passed all tests", "green"), "probation": ("On probation", "amber"),
+                "pinned": ("Pinned", "grey"), "—": ("Manual", "grey")}
+
+
+def portfolio_frame():
     pf = store.query("SELECT * FROM portfolio")
     if pf.empty:
-        st.info("Paper trader not started yet.")
-        return
-    start = cfg["paper"]["starting_cash"]
-    rows = []
-    for _, p in pf.iterrows():
-        tk = store.ticker(EX, p.symbol)
-        px = tk[1] if tk else p.entry_price
-        eq = p.cash + p.qty * (px or 0)
-        rows.append({"Strategy": p.strategy, "Symbol": p.symbol, "Equity": eq,
-                     "P&L": eq / start - 1, "Position": "LONG" if p.qty > 0 else "flat",
-                     "Entry": p.entry_price or None, "Stop": p.stop or None,
-                     "Status": "HALTED" if p.halted else "active"})
-    tbl = pd.DataFrame(rows)
-    total = tbl["Equity"].sum()
-    st.metric("Total paper equity", fmt_money(total), f"{total / (start * len(tbl)) - 1:+.2%}")
-    st.dataframe(tbl.style.format({"Equity": fmt_money, "P&L": "{:+.2%}", "Entry": "{:,.2f}", "Stop": "{:,.2f}"},
-                                  na_rep="-"), width="stretch", hide_index=True)
+        return pf
+    pf["price"] = [last_price(s) or e or 0 for s, e in zip(pf.symbol, pf.entry_price)]
+    pf["equity"] = pf.cash + pf.qty * pf.price
+    pf["pnl"] = pf.equity - START
+    return pf
 
+
+# ---------- header ----------
+hb = store.query("SELECT service, ts FROM heartbeats")
+stale = [r.service for r in hb.itertuples() if now_ms() - r.ts > (180_000 if r.service != "lab" else 600_000)]
+killed = store.control("kill_switch", "0") == "1"
+
+top_l, top_r = st.columns([3, 1.3])
+with top_l:
+    st.markdown("## 📈 Tradebot")
+    health = badge("🛑 Kill switch ON", "red") if killed else \
+        badge("⚠️ " + ", ".join(stale) + " not responding", "amber") if stale else badge("● All systems running", "green")
+    st.markdown(f"{badge('PAPER MODE · no real money', 'grey')} &nbsp; {health}", unsafe_allow_html=True)
+with top_r:
+    if killed:
+        if st.button("▶️ Resume trading", width="stretch"):
+            store.set_control("kill_switch", "0")
+            store.event("risk", "dashboard", "Kill switch released")
+            st.rerun()
+    else:
+        if st.button("🛑 Kill switch", type="primary", width="stretch",
+                     help="Sells every open position immediately and stops new trades until you press Resume."):
+            store.set_control("kill_switch", "1")
+            store.event("risk", "dashboard", "Kill switch ACTIVATED")
+            st.rerun()
+
+t_home, t_coins, t_strats, t_lab, t_log, t_help = st.tabs(
+    ["🏠 Home", "🪙 Coins", "🤖 Strategies", "🧪 Lab", "📜 Activity", "❓ Help"])
+
+
+# =========================== HOME ===========================
+@st.fragment(run_every="15s")
+def home():
+    pf = portfolio_frame()
+    if pf.empty:
+        st.info("👋 No strategies are paper trading yet. The Strategy Lab picks them automatically "
+                "once it has tested the coins (it runs by itself; see the 🧪 Lab tab).")
+        return
+    live = pf[pf.halted != 2]
+    total_pnl = pf.pnl.sum()
+    capital = START * len(pf)
+    today = (live.equity - live.day_start_equity).sum()
+    open_n = int((pf.qty > 0).sum())
+
+    c1, c2 = st.columns(2)
+    c1.metric("Total profit / loss", money(total_pnl), f"{total_pnl / capital:+.2%} of ${capital:,.0f} paper money")
+    c2.metric("Today (since midnight UTC)", money(today), f"{today / max(live.day_start_equity.sum(), 1):+.2%}")
+    c3, c4 = st.columns(2)
+    c3.metric("Open trades", f"{open_n} / {cfg['risk']['max_open_positions']}", help="Most trades allowed open at once")
+    c4.metric("Strategies running", f"{len(live)}", help="Paper-trading strategies chosen by the Lab. Retired ones are on the 🤖 Strategies tab.")
+
+    # combined balance vs just holding BTC
     eq = store.query("SELECT ts, strategy, equity FROM equity ORDER BY ts")
     if not eq.empty:
-        eq["time"] = pd.to_datetime(eq.ts, unit="ms", utc=True)
-        fig = go.Figure()
-        for name, g in eq.groupby("strategy"):
-            fig.add_trace(go.Scatter(x=g.time, y=g.equity, name=name, mode="lines"))
-        # buy-and-hold benchmark for the first symbol
-        bsym = cfg["symbols"][0]
-        bh = store.candles(EX, bsym, "1h", since_ms=int(eq.ts.min()))
-        if len(bh):
-            fig.add_trace(go.Scatter(x=bh.index, y=start * bh.close / bh.close.iloc[0],
-                                     name=f"Buy & hold {bsym}", line=dict(dash="dot", color="grey")))
-        fig.update_layout(height=360, margin=dict(l=0, r=0, t=10, b=0), legend=dict(orientation="h"))
+        wide = eq.pivot_table(index="ts", columns="strategy", values="equity").ffill()
+        pnl = (wide - START).fillna(0).sum(axis=1)
+        idx = nz_time(pd.Series(wide.index))
+        fig = go.Figure(go.Scatter(x=idx, y=pnl.values, mode="lines", name="Your bots",
+                                   line=dict(color=GREEN if pnl.iloc[-1] >= 0 else RED, width=3)))
+        btc = store.candles(EX, "BTC/USDT", "1h", since_ms=int(wide.index.min()))
+        if len(btc) > 1:
+            fig.add_trace(go.Scatter(x=btc.index.tz_convert("Pacific/Auckland"),
+                                     y=capital * (btc.close / btc.close.iloc[0] - 1), mode="lines",
+                                     name="If you'd just held BTC", line=dict(color=GREY, dash="dot")))
+        fig.update_layout(height=300, margin=dict(l=0, r=0, t=30, b=0), title="Profit / loss over time ($)",
+                          legend=dict(orientation="h", y=-0.15), hovermode="x unified")
         st.plotly_chart(fig, width="stretch")
 
-    st.subheader("Recent trades")
-    fills = store.query("SELECT ts, strategy, symbol, side, qty, price, fee, reason FROM fills ORDER BY id DESC LIMIT 50")
-    if not fills.empty:
-        fills["ts"] = pd.to_datetime(fills.ts, unit="ms", utc=True).dt.tz_convert("Pacific/Auckland").dt.strftime("%d %b %H:%M")
-    st.dataframe(fills, width="stretch", hide_index=True)
+    st.markdown("#### Open trades")
+    open_pf = pf[pf.qty > 0]
+    if open_pf.empty:
+        st.caption("No open trades right now. The bots are waiting for their setups.")
+    for r in open_pf.itertuples():
+        key, status, _ = strat_meta(r.strategy)
+        chg = r.price / r.entry_price - 1 if r.entry_price else 0
+        st.markdown(f"""<div class="card"><span class="big">{r.symbol.split('/')[0]}</span>
+          &nbsp;{badge(f"{chg:+.2%}", 'green' if chg >= 0 else 'red')}
+          <div class="muted">{NICE_NAMES.get(key, key)} · bought at {price_fmt(r.entry_price)} · now {price_fmt(r.price)}
+          · safety stop {price_fmt(r.stop)}</div></div>""", unsafe_allow_html=True)
 
-    halted = pf[pf.halted == 1].strategy.tolist()
-    if halted:
-        who = st.selectbox("Halted strategy", halted)
-        if st.button(f"Reset halt on {who} (I've reviewed why it halted)"):
+    st.markdown("#### Latest trades")
+    fills = store.query("SELECT ts, strategy, symbol, side, price, reason FROM fills ORDER BY id DESC LIMIT 8")
+    if fills.empty:
+        st.caption("No trades yet.")
+    for f in fills.itertuples():
+        key, _, _ = strat_meta(f.strategy)
+        icon = "🟢 Bought" if f.side == "buy" else "🔴 Sold"
+        st.markdown(f"{icon} **{f.symbol.split('/')[0]}** at {price_fmt(f.price)} "
+                    f"<span class='muted'>· {NICE_NAMES.get(key, key)} · {f.reason} · {ago(f.ts)}</span>",
+                    unsafe_allow_html=True)
+
+
+# =========================== COINS ===========================
+@st.cache_data(ttl=600)
+def lab_best_by_coin():
+    files = sorted(glob.glob(f"{cfg['reports_dir']}/lab_*.json"))
+    if not files:
+        return {}
+    best = {}
+    for r in json.load(open(files[-1])).get("results", []):
+        b = best.get(r["symbol"])
+        if not b or r["out_of_sample"]["sharpe"] > b["out_of_sample"]["sharpe"]:
+            best[r["symbol"]] = r
+    return best
+
+
+@st.fragment(run_every="30s")
+def coins():
+    uni = store.universe() or [{"symbol": s, "rank": i + 1, "quote_volume": None, "slippage_bps": None}
+                               for i, s in enumerate(cfg["symbols"])]
+    best = lab_best_by_coin()
+    rows = []
+    for u in uni:
+        c = store.candles(EX, u["symbol"], "1h", limit=169)
+        px = last_price(u["symbol"]) or (c.close.iloc[-1] if len(c) else None)
+        rows.append({"#": u["rank"], "Coin": u["symbol"].split("/")[0], "Price": px,
+                     "24h": px / c.close.iloc[-25] - 1 if px and len(c) >= 25 else None,
+                     "7d": px / c.close.iloc[0] - 1 if px and len(c) >= 169 else None,
+                     "Daily volume": u["quote_volume"],
+                     "Best strategy": NICE_NAMES.get(best[u["symbol"]]["strategy"], "") if u["symbol"] in best else "—",
+                     "Lab verdict": ("✅ Passed" if best[u["symbol"]]["verdict"]["promote_to_paper"] else "❌ Not yet")
+                     if u["symbol"] in best else "Not tested yet"})
+    t = pd.DataFrame(rows)
+    st.caption(f"Following the top {len(t)} coins by trading volume. The list refreshes itself weekly.")
+    st.dataframe(t.style.format({"Price": lambda v: price_fmt(v) if v else "—", "24h": "{:+.1%}", "7d": "{:+.1%}",
+                                 "Daily volume": lambda v: f"${v/1e6:,.0f}M" if v else "—"}, na_rep="—")
+                 .map(lambda v: f"color: {GREEN}" if isinstance(v, float) and v > 0 else
+                      f"color: {RED}" if isinstance(v, float) and v < 0 else "", subset=["24h", "7d"]),
+                 width="stretch", hide_index=True, height=min(38 * len(t) + 40, 600))
+
+    sym = st.selectbox("Chart a coin", [u["symbol"] for u in uni], format_func=lambda s: s.split("/")[0])
+    detailed = sym in cfg["minute_symbols"]
+    df = store.candles(EX, sym, "1m", limit=24 * 60) if detailed else store.candles(EX, sym, "1h", limit=24 * 7)
+    if len(df):
+        fig = go.Figure(go.Candlestick(x=df.index.tz_convert("Pacific/Auckland"), open=df.open, high=df.high,
+                                       low=df.low, close=df.close, name=sym))
+        fills = store.query("SELECT ts, side, price FROM fills WHERE symbol=? AND ts>=?", (sym, int(df.ts.iloc[0])))
+        for side, color, sym_ in (("buy", GREEN, "triangle-up"), ("sell", RED, "triangle-down")):
+            f = fills[fills.side == side]
+            if len(f):
+                fig.add_trace(go.Scatter(x=nz_time(f.ts), y=f.price, mode="markers", name=side.title(),
+                                         marker=dict(color=color, size=12, symbol=sym_)))
+        fig.update_layout(height=380, margin=dict(l=0, r=0, t=30, b=0), xaxis_rangeslider_visible=False,
+                          title=f"{sym.split('/')[0]}: last {'24 hours (1-min candles)' if detailed else '7 days (hourly candles)'}",
+                          legend=dict(orientation="h", y=-0.12))
+        st.plotly_chart(fig, width="stretch")
+
+
+# =========================== STRATEGIES ===========================
+def strategies():
+    pf = portfolio_frame()
+    if pf.empty:
+        st.info("No strategies yet. The Lab assigns them after testing.")
+        return
+    _, created = auto_meta()
+    if created:
+        st.caption(f"Strategies chosen by the Strategy Lab run of {created[:8]}. "
+                   "**Passed all tests** = cleared every check. **On probation** = narrowly missed one check, "
+                   "so it's being watched with paper money only.")
+    fills = store.query("SELECT strategy, side, price FROM fills ORDER BY id")
+    show_retired = st.toggle("Show retired strategies", value=False)
+    for r in pf.sort_values("pnl", ascending=False).itertuples():
+        if r.halted == 2 and not show_retired:
+            continue
+        key, status, params = strat_meta(r.strategy)
+        label, kind = STATUS_BADGE.get(status, ("Manual", "grey"))
+        if r.halted == 1:
+            label, kind = "Halted: hit loss limit", "red"
+        elif r.halted == 2:
+            label, kind = "Retired", "grey"
+        f = fills[fills.strategy == r.strategy]
+        buys, sells = f[f.side == "buy"].price.tolist(), f[f.side == "sell"].price.tolist()
+        wins = sum(s > b for b, s in zip(buys, sells))
+        st.markdown(f"""<div class="card">
+          <span class="big">{NICE_NAMES.get(key, key)} · {r.symbol.split('/')[0]}</span> &nbsp;{badge(label, kind)}
+          &nbsp;{badge(money(r.pnl) + f" ({r.pnl / START:+.1%})", 'green' if r.pnl >= 0 else 'red')}
+          <div class="muted">{DESCRIPTIONS.get(key, '')}</div>
+          <div class="muted">{'Holding now' if r.qty > 0 else 'Waiting'} · {len(sells)} completed trades
+          {f'· {wins}/{len(sells)} winners' if sells else ''} · balance {money(r.equity)}</div></div>""",
+                    unsafe_allow_html=True)
+        if r.halted == 1 and st.button(f"Reset {r.strategy} (I've reviewed why it halted)", key=f"reset_{r.strategy}"):
             with store.conn() as c:
-                c.execute("UPDATE portfolio SET halted=0, peak_equity=cash+qty*entry_price WHERE strategy=?", (who,))
-            store.event("risk", "dashboard", f"Halt manually reset on {who}")
+                c.execute("UPDATE portfolio SET halted=0, peak_equity=cash+qty*entry_price WHERE strategy=?", (r.strategy,))
+            store.event("risk", "dashboard", f"Halt manually reset on {r.strategy}")
             st.rerun()
 
 
+# =========================== LAB ===========================
+GATE_TEXT = {
+    "oos_sharpe_above_0.5": "Steady returns for the risk taken (Sharpe above 0.5)",
+    "oos_profit_factor_above_1.2": "Wins outweigh losses by 20%+",
+    "oos_drawdown_under_25pct": "Worst fall under 25%",
+    "majority_windows_profitable": "Profitable in most test periods",
+    "enough_trades": "Enough trades to trust (30+)",
+    "holdout_positive": "Made money on the locked-away recent data",
+    "holdout_not_halted": "Never hit the 15% loss limit on the locked-away data",
+}
+
+
+@st.fragment(run_every="20s")
+def lab_status():
+    status = store.control("lab_status", "idle")
+    c1, c2 = st.columns([3, 1.2])
+    with c1:
+        if status.startswith("running"):
+            st.info(f"🔬 Lab is running: {status.replace('running: ', '')}")
+        else:
+            files = sorted(glob.glob(f"{cfg['reports_dir']}/lab_*.json"))
+            when = ago(os.path.getmtime(files[-1]) * 1000) if files else "never"
+            st.caption(f"Last run: **{when}**. Runs automatically every {cfg['lab']['every_days']} days.")
+    with c2:
+        pending = store.control("lab_request", "0") == "1"
+        if st.button("Run Lab now", width="stretch", disabled=status.startswith("running") or pending,
+                     help="Retests every strategy on every coin. Takes 20 to 60 minutes; trading continues meanwhile."):
+            store.set_control("lab_request", "1")
+            st.rerun()
+        if pending:
+            st.caption("Queued, starting within a minute…")
+
+
 def lab():
+    lab_status()
     files = sorted(glob.glob(f"{cfg['reports_dir']}/lab_*.json"), reverse=True)
     if not files:
-        st.info("No Strategy Lab reports yet. Run:  python -m tb.cli lab")
+        st.info("No Lab results yet. The first run starts automatically once price history has downloaded.")
         return
-    f = st.selectbox("Report", files, format_func=lambda p: os.path.basename(p))
+    f = st.selectbox("Report", files, format_func=lambda p: os.path.basename(p)[4:19].replace("_", " "))
     rep = json.load(open(f))
+    summ = rep.get("strategy_summary")
+    if summ:
+        st.markdown("#### Which strategies work across many coins?")
+        st.caption("A strategy that works on lots of coins is far more trustworthy than one that worked once (which may be luck).")
+        for s in summ:
+            st.markdown(f"""<div class="card"><span class="big">{s['name']}</span> &nbsp;
+              {badge(f"passed on {s['coins_passed']} of {s['coins_tested']} coins", 'green' if s['coins_passed'] else 'grey')}
+              <div class="muted">Profitable on {s['coins_profitable']} coins · beat just-holding on {s['coins_beat_hold']}
+              · typical return {s['median_return']:+.1%}</div></div>""", unsafe_allow_html=True)
+
     rows = []
-    for r in rep["results"]:
+    for i, r in enumerate(rep["results"]):
         o, h = r["out_of_sample"], r["holdout"]
-        rows.append({"Symbol": r["symbol"], "Strategy": r["strategy"],
-                     "Verdict": "✅ PROMOTE" if r["verdict"]["promote_to_paper"] else "❌ reject",
-                     "OOS return": o["total_return"], "Buy & hold": o["buy_hold_return"],
-                     "Sharpe": o["sharpe"], "Max DD": o["max_drawdown"], "Trades": o["trades"],
-                     "Windows +": o["pct_windows_profitable"], "Holdout": h["total_return"],
-                     "Params": json.dumps(r["recommended_params"])})
+        rows.append({"i": i, "Coin": r["symbol"].split("/")[0], "Strategy": NICE_NAMES.get(r["strategy"], r["strategy"]),
+                     "Result": "✅ Passed" if r["verdict"]["promote_to_paper"] else f"❌ Failed {r.get('gates_failed', '?')} check(s)",
+                     "Return": o["total_return"], "Just holding": o.get("buy_hold_return"), "Worst fall": o["max_drawdown"],
+                     "Sharpe": o["sharpe"], "Trades": o["trades"], "Recent data": h["total_return"]})
     t = pd.DataFrame(rows).sort_values("Sharpe", ascending=False)
-    st.dataframe(t.style.format({"OOS return": "{:+.1%}", "Buy & hold": "{:+.1%}", "Max DD": "{:.1%}",
-                                 "Holdout": "{:+.1%}", "Windows +": "{:.0%}", "Sharpe": "{:.2f}"}),
-                 width="stretch", hide_index=True)
-    st.caption("OOS = out-of-sample walk-forward (parameters picked on the past, scored on the future). "
-               "Holdout = final 20% of history, never seen during selection.")
-    pick = st.selectbox("Details", range(len(rep["results"])),
-                        format_func=lambda i: f"{rep['results'][i]['symbol']} {rep['results'][i]['strategy']}")
-    r = rep["results"][pick]
-    eq = pd.Series(r["oos_equity"])
-    st.line_chart(eq, height=250)
-    st.write("Selector checks:", r["verdict"]["checks"])
-    st.dataframe(pd.DataFrame(r["windows"]), width="stretch", hide_index=True)
+    only_pass = st.toggle("Only show passes", value=False)
+    if only_pass:
+        t = t[t.Result.str.startswith("✅")]
+    st.markdown("#### Every test")
+    st.dataframe(t.drop(columns="i").style.format({"Return": "{:+.1%}", "Just holding": "{:+.1%}", "Worst fall": "{:.1%}",
+                                                   "Sharpe": "{:.2f}", "Recent data": "{:+.1%}"}),
+                 width="stretch", hide_index=True, height=min(38 * len(t) + 40, 500))
+    if len(t):
+        pick = st.selectbox("Why did it pass or fail?", t.i.tolist(),
+                            format_func=lambda i: f"{rows[i]['Coin']} · {rows[i]['Strategy']}")
+        r = rep["results"][pick]
+        for k, ok in r["verdict"]["checks"].items():
+            st.markdown(f"{'✅' if ok else '❌'} {GATE_TEXT.get(k, k)}")
+        st.line_chart(pd.Series(r["oos_equity"]), height=220)
+        st.caption("Balance of $10,000 through the out-of-sample test periods.")
 
 
-@st.fragment(run_every="15s")
-def log():
-    ev = store.query("SELECT ts, level, source, message FROM events ORDER BY id DESC LIMIT 200")
-    if not ev.empty:
-        ev["ts"] = pd.to_datetime(ev.ts, unit="ms", utc=True).dt.tz_convert("Pacific/Auckland").dt.strftime("%d %b %H:%M:%S")
-    lv = st.multiselect("Levels", ["trade", "risk", "info", "warn", "error"], default=["trade", "risk", "warn", "error"])
-    st.dataframe(ev[ev.level.isin(lv)], width="stretch", hide_index=True)
-    st.write("Hard risk rules (not changeable by the learning loop):", cfg["risk"])
+# =========================== ACTIVITY ===========================
+@st.fragment(run_every="20s")
+def activity():
+    kinds = {"Trades": "trade", "Risk decisions": "risk", "Info": "info", "Warnings": "warn", "Errors": "error"}
+    pick = st.pills("Show", list(kinds), default=["Trades", "Risk decisions", "Warnings", "Errors"], selection_mode="multi")
+    ev = store.query("SELECT ts, level, source, message FROM events ORDER BY id DESC LIMIT 300")
+    ev = ev[ev.level.isin([kinds[p] for p in pick or []])]
+    if ev.empty:
+        st.caption("Nothing to show.")
+        return
+    ev["When"] = nz_time(ev.ts).dt.strftime("%d %b %H:%M")
+    st.dataframe(ev[["When", "source", "message"]].rename(columns={"source": "From", "message": "What happened"}),
+                 width="stretch", hide_index=True, height=500)
 
 
-with tab_live:
-    live()
-with tab_paper:
-    paper()
-with tab_lab:
+# =========================== HELP ===========================
+def help_tab():
+    st.markdown(f"""
+#### How this works
+1. **Recorder** follows the top {cfg['universe']['size']} coins and saves every price into its own database.
+2. **Strategy Lab** (weekly) tests each strategy on each coin using years of history, with real fees and slippage.
+3. Strategies that pass go to **paper trading**: they trade live prices with pretend money so you can see if they really work.
+4. **Risk manager** has the final say on every trade, and nothing can override it.
+
+#### Words you'll see
+- **Paper trading**: practice trading with fake money on real, live prices.
+- **Passed all tests / On probation**: probation means it narrowly missed one test, so it's watched with paper money only.
+- **Sharpe**: return compared with how bumpy the ride was. Above 0.5 is decent, above 1 is good.
+- **Worst fall (drawdown)**: the biggest drop from a high point. Smaller is better.
+- **Out-of-sample**: results on data the strategy was *not* tuned on, the honest version.
+- **Recent data (holdout)**: the latest 20% of history, kept hidden until the final check.
+- **Just holding**: what you'd have made simply buying the coin and waiting. The bots need to beat this to be worth it.
+- **Safety stop**: the price at which a trade is automatically sold to limit the loss.
+
+#### Safety rules (can't be changed by the bots)
+- Max loss per trade: **{cfg['risk']['risk_per_trade']:.0%}** of that strategy's balance
+- A strategy stops itself after falling **{cfg['risk']['max_drawdown']:.0%}** from its peak
+- At most **{cfg['risk']['max_open_positions']}** trades open at once, one strategy per coin
+- No new trades if the whole portfolio is down **{cfg['risk']['portfolio_daily_loss_limit']:.0%}** today, or if BTC fell **{cfg['risk']['btc_crash_guard']:.0%}** in 24 hours
+- **Kill switch** (top right): sells everything and pauses all trading
+
+*Not financial advice. Most trading strategies lose money after costs. That's why everything is tested first.*
+""")
+
+
+with t_home:
+    home()
+with t_coins:
+    coins()
+with t_strats:
+    strategies()
+with t_lab:
     lab()
-with tab_log:
-    log()
+with t_log:
+    activity()
+with t_help:
+    help_tab()

@@ -18,7 +18,10 @@ import pandas as pd
 from . import risk as R
 from .config import TF_MS
 from .indicators import atr
-from .strategies import PARAM_GRID, REGISTRY
+import os
+
+from .strategies import NICE_NAMES, PARAM_GRID, REGISTRY, make_target
+from .universe import active_symbols, cfg_for
 
 
 # ---------------------------------------------------------------------------
@@ -114,9 +117,8 @@ def _combos(grid):
 
 def walk_forward(df, strategy, cfg, tf="1h", train_bars=24 * 365, test_bars=24 * 90,
                  holdout_frac=0.2, min_trades=8, grid=None):
-    fn = REGISTRY[strategy]
     combos = _combos(grid or PARAM_GRID[strategy])
-    targets = {json.dumps(p, sort_keys=True): fn(df, **p) for p in combos}   # causal -> safe to precompute
+    targets = {json.dumps(p, sort_keys=True): make_target(strategy, df, p) for p in combos}   # causal -> safe to precompute
 
     n = len(df)
     holdout_start = int(n * (1 - holdout_frac))
@@ -182,25 +184,89 @@ def grade(oos: dict, hold: dict) -> dict:
     return {"promote_to_paper": all(checks.values()), "checks": checks}
 
 
-def run_lab(store, cfg, symbols=None, strategies=None, tf="1h"):
-    results = []
-    for sym in symbols or cfg["symbols"]:
-        df = store.candles(cfg["exchange"], sym, tf)
-        if len(df) < 24 * 500:
-            print(f"[lab] {sym}: only {len(df)} bars - run backfill first"); continue
+def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None):
+    """Test every strategy on every coin, rank them, and pick paper-trading candidates."""
+    symbols = symbols or active_symbols(store, cfg)
+    results, skipped = [], []
+    for k, sym in enumerate(symbols):
+        df = store.candles_with_funding(cfg["exchange"], sym, tf)
+        if len(df) < cfg.get("lab", {}).get("min_bars", 12000):
+            skipped.append(sym)
+            continue
+        ccfg = cfg_for(cfg, store, sym)
         for strat in strategies or list(REGISTRY):
-            print(f"[lab] {sym} {strat} ...", flush=True)
-            r = walk_forward(df, strat, cfg, tf)
+            if strat == "funding_reversion" and df["funding"].notna().mean() < 0.5:
+                continue
+            msg = f"[lab] {k + 1}/{len(symbols)} {sym} {strat}"
+            print(msg + " ...", flush=True)
+            if progress:
+                progress(msg)
+            try:
+                r = walk_forward(df, strat, ccfg, tf)
+            except Exception as e:
+                store.event("warn", "lab", f"{sym} {strat}: {e}"[:300])
+                continue
             r["symbol"] = sym
+            r["slippage_bps"] = ccfg["costs"]["slippage_bps"]
+            r["gates_failed"] = sum(not v for v in r["verdict"]["checks"].values())
             results.append(r)
-            v = r["verdict"]["promote_to_paper"]
             o = r["out_of_sample"]
-            print(f"      OOS return {o['total_return']:+.1%}  sharpe {o['sharpe']:.2f}  maxDD {o['max_drawdown']:.1%}"
-                  f"  vs buy&hold {o['buy_hold_return']:+.1%}  -> {'PROMOTE' if v else 'reject'}")
+            print(f"      OOS {o['total_return']:+.1%}  sharpe {o['sharpe']:.2f}  maxDD {o['max_drawdown']:.1%}"
+                  f"  vs hold {o['buy_hold_return']:+.1%}  -> {'PROMOTE' if r['verdict']['promote_to_paper'] else 'reject'}")
+
+    summary = summarize(results)
+    deploy = choose_paper(results, cfg)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     path = f"{cfg['reports_dir']}/lab_{stamp}.json"
     with open(path, "w") as f:
         json.dump({"created": stamp, "config_costs": cfg["costs"], "config_risk": cfg["risk"],
-                   "results": results}, f, indent=1, default=str)
-    store.event("info", "lab", f"Lab run complete: {len(results)} tests -> {path}")
+                   "skipped_not_enough_history": skipped, "strategy_summary": summary,
+                   "paper_deployment": deploy, "results": results}, f, indent=1, default=str)
+    auto = f"{cfg['reports_dir']}/paper_auto.json"
+    with open(auto + ".tmp", "w") as f:
+        json.dump({"created": stamp, "source": os.path.basename(path), "strategies": deploy}, f, indent=1)
+    os.replace(auto + ".tmp", auto)
+    n_pass = sum(r["verdict"]["promote_to_paper"] for r in results)
+    store.event("info", "lab", f"Lab finished: {len(results)} tests on {len(symbols) - len(skipped)} coins, "
+                               f"{n_pass} passed. {len(deploy)} sent to paper trading.")
     return path, results
+
+
+def summarize(results):
+    """Per-strategy breadth: does it work across MANY coins (robust) or just one (probably luck)?"""
+    out = []
+    for strat in sorted({r["strategy"] for r in results}):
+        rs = [r for r in results if r["strategy"] == strat]
+        o = [r["out_of_sample"] for r in rs]
+        out.append({"strategy": strat, "name": NICE_NAMES.get(strat, strat), "coins_tested": len(rs),
+                    "coins_passed": sum(r["verdict"]["promote_to_paper"] for r in rs),
+                    "coins_profitable": int(sum(bool(x["total_return"] > 0) for x in o)),
+                    "coins_beat_hold": sum(bool(x.get("beats_buy_hold")) for x in o),
+                    "median_sharpe": round(float(np.median([x["sharpe"] for x in o])), 3),
+                    "median_return": round(float(np.median([x["total_return"] for x in o])), 4)})
+    return sorted(out, key=lambda x: -x["median_sharpe"])
+
+
+def choose_paper(results, cfg):
+    """Promoted = passed every gate. Probation = failed exactly one gate but still looks decent.
+    Only one strategy per coin (the best one)."""
+    lab = cfg.get("lab", {})
+    def entry(r, status):
+        base = r["symbol"].split("/")[0]
+        return {"name": f"{r['strategy']}_{base}".lower(), "strategy": r["strategy"], "symbol": r["symbol"],
+                "timeframe": r["timeframe"], "params": r["recommended_params"], "status": status,
+                "oos_sharpe": r["out_of_sample"]["sharpe"], "oos_return": r["out_of_sample"]["total_return"]}
+    ranked = sorted(results, key=lambda r: -r["out_of_sample"]["sharpe"])
+    used, promoted, probation = set(), [], []
+    for r in ranked:
+        if r["symbol"] in used:
+            continue
+        if r["verdict"]["promote_to_paper"] and len(promoted) < lab.get("max_promoted", 10):
+            promoted.append(entry(r, "promoted")); used.add(r["symbol"])
+    for r in ranked:
+        if r["symbol"] in used or len(probation) >= lab.get("max_probation", 5):
+            continue
+        o, h = r["out_of_sample"], r["holdout"]
+        if r["gates_failed"] == 1 and o["sharpe"] > 0.3 and h["total_return"] > 0:
+            probation.append(entry(r, "probation")); used.add(r["symbol"])
+    return promoted + probation

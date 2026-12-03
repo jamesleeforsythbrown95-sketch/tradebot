@@ -1,12 +1,17 @@
 """Command line entry point.
 
+  python -m tb.cli universe          refresh the coin list now
   python -m tb.cli backfill          download history into the database
   python -m tb.cli record            run the live recorder (forever)
-  python -m tb.cli lab               run the Strategy Lab (walk-forward + holdout)
+  python -m tb.cli lab               run the Strategy Lab once (all coins)
+  python -m tb.cli lab-service       rerun the Lab weekly / on request from the dashboard (forever)
   python -m tb.cli paper             run the live paper trader (forever)
   python -m tb.cli demo-data         fill the DB with synthetic prices (offline testing only)
 """
 import argparse
+import glob
+import os
+import time
 
 import numpy as np
 
@@ -14,12 +19,16 @@ from .config import TF_MS, load_config
 from .storage import Store, now_ms
 
 
-def demo_data(store, cfg, days=1095, seed=7):
+def demo_data(store, cfg, days=1095, seed=7, n_coins=6):
     """Synthetic regime-switching prices so everything can be tested without internet.
     Never use results from this data for decisions."""
     rng = np.random.default_rng(seed)
-    for sym, p0 in zip(cfg["symbols"], [60_000, 1_650, 150, 0.5]):
-        for tf in cfg["timeframes"]:
+    syms = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "XRP/USDT", "DOGE/USDT", "ADA/USDT"][:n_coins]
+    store.set_universe([{"symbol": s, "rank": i + 1, "quote_volume": 1e9 / (i + 1),
+                         "slippage_bps": 5 * (1 if i < 5 else 2)} for i, s in enumerate(syms)])
+    for k, sym in enumerate(syms):
+        p0 = [60_000, 1_650, 150, 0.5, 0.1, 0.4][k]
+        for tf in (["1m", "1h"] if sym in cfg["minute_symbols"] else ["1h"]):
             n = days * 24 if tf == "1h" else min(days, cfg["backfill_days_1m"]) * 1440
             step = TF_MS[tf]
             scale = np.sqrt(step / TF_MS["1h"])
@@ -31,16 +40,53 @@ def demo_data(store, cfg, days=1095, seed=7):
             lo = np.minimum(open_, close) * (1 - np.abs(rng.normal(0, 0.002 * scale, n)))
             vol = rng.lognormal(3, 0.5, n) * (1 + 5 * np.abs(r) / (0.006 * scale))
             t0 = (now_ms() // step) * step - (n - 1) * step
-            rows = [(t0 + i * step, open_[i], hi[i], lo[i], close[i], vol[i]) for i in range(n)]
-            store.upsert_candles(cfg["exchange"], sym, tf, rows)
+            store.upsert_candles(cfg["exchange"], sym, tf,
+                                 [(t0 + i * step, open_[i], hi[i], lo[i], close[i], vol[i]) for i in range(n)])
             store.set_ticker(cfg["exchange"], sym, float(close[-1]))
-            print(f"[demo] {sym} {tf}: {n} synthetic candles")
+            if tf == "1h":   # fake funding every 8h
+                fts = list(range(t0, t0 + n * step, 8 * 3_600_000))
+                store.upsert_funding(cfg["exchange"], sym, [(t, rng.normal(0.00005, 0.0002)) for t in fts])
+        print(f"[demo] {sym}")
     store.event("warn", "demo", "Database filled with SYNTHETIC demo data")
+
+
+def lab_service(store, cfg):
+    """Reruns the Lab every `lab.every_days`, or immediately when the dashboard's
+    'Run Lab now' button is pressed. Runs at low CPU priority so live trading isn't slowed."""
+    from .backtest import run_lab
+    from .universe import active_symbols
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+    started = time.time()
+    store.set_control("lab_status", "idle")
+    while True:
+        try:
+            reports = sorted(glob.glob(f"{cfg['reports_dir']}/lab_*.json"))
+            age_days = (time.time() - os.path.getmtime(reports[-1])) / 86400 if reports else 1e9
+            if reports and "strategy_summary" not in open(reports[-1]).read(2_000_000):
+                age_days = 1e9          # old single-coin report -> run the multi-coin Lab now
+            requested = store.control("lab_request", "0") == "1"
+            syms = active_symbols(store, cfg)
+            ready = sum((store.last_candle_ts(cfg["exchange"], s, "1h") or 0) > now_ms() - 3 * 3_600_000 for s in syms)
+            data_ok = ready >= 0.8 * len(syms) or time.time() - started > 3 * 3600
+            if requested or (age_days >= cfg["lab"]["every_days"] and data_ok):
+                store.set_control("lab_request", "0")
+                store.set_control("lab_status", "running: starting")
+                store.event("info", "lab", "Strategy Lab run started" + (" (requested from dashboard)" if requested else " (weekly)"))
+                run_lab(store, cfg, progress=lambda m: store.set_control("lab_status", "running: " + m.replace("[lab] ", "")))
+                store.set_control("lab_status", "idle")
+        except Exception as e:
+            store.event("error", "lab", f"{type(e).__name__}: {e}"[:500])
+            store.set_control("lab_status", "idle")
+        store.heartbeat("lab")
+        time.sleep(60)
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["backfill", "record", "lab", "paper", "demo-data"])
+    ap.add_argument("cmd", choices=["universe", "backfill", "record", "lab", "lab-service", "paper", "demo-data"])
     ap.add_argument("--config")
     ap.add_argument("--symbols", nargs="*")
     ap.add_argument("--strategies", nargs="*")
@@ -48,7 +94,12 @@ def main():
     cfg = load_config(a.config)
     store = Store(cfg["db_path"])
 
-    if a.cmd == "backfill":
+    if a.cmd == "universe":
+        from .market import make_exchange
+        from .universe import refresh_universe
+        for r in refresh_universe(store, cfg, make_exchange(cfg)):
+            print(r["rank"], r["symbol"], f"${r['quote_volume']:,.0f}", f"{r['slippage_bps']}bps")
+    elif a.cmd == "backfill":
         from .market import backfill
         backfill(store, cfg, symbols=a.symbols)
     elif a.cmd == "record":
@@ -58,6 +109,8 @@ def main():
         from .backtest import run_lab
         path, _ = run_lab(store, cfg, a.symbols, a.strategies)
         print(f"Report saved: {path}")
+    elif a.cmd == "lab-service":
+        lab_service(store, cfg)
     elif a.cmd == "paper":
         from .paper import PaperTrader
         PaperTrader(store, cfg).run_forever()

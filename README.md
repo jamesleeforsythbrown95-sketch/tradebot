@@ -1,4 +1,8 @@
-# Tradebot: Phase 1 (foundation)
+# Tradebot
+
+**Phase 2 (current):** follows the top 30 coins (auto-picked weekly), tests every strategy on every coin, sends the best to paper trading automatically, with portfolio-wide risk rules and a phone-friendly dashboard.
+
+## Phase 1 notes (foundation)
 
 A modular crypto research and **paper trading** system. No real money is traded in this version.
 

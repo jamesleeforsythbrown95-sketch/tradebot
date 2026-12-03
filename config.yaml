@@ -1,38 +1,57 @@
 # ---------------------------------------------------------------
-# Tradebot configuration. Edit this file, then restart services.
+# Tradebot configuration. Changes pushed to GitHub reach the server
+# automatically (auto-update every 10 min).
 # Secrets (passwords, Telegram token) go in .env, never here.
 # ---------------------------------------------------------------
 
-exchange: binance            # any ccxt exchange id (binance, kraken, coinbase, ...)
-symbols: [BTC/USDT, ETH/USDT]
-timeframes: ["1m", "1h"]     # 1m feeds the live view; 1h is what strategies trade on
-backfill_days: 1095          # ~3 years of history on first run (1h). 1m is capped below.
+exchange: binance            # any ccxt exchange id
+futures_exchange: binanceusdm  # used only to read funding rates (no trading)
+
+# Coin universe: picked automatically every week by trading volume
+universe:
+  size: 30                   # how many coins to follow
+  min_history_days: 365      # skip coins younger than this (too little history to test)
+  refresh_days: 7
+  always: [BTC/USDT, ETH/USDT]
+
+symbols: [BTC/USDT, ETH/USDT]  # fallback if the universe can't be fetched
+minute_symbols: [BTC/USDT, ETH/USDT]   # also recorded at 1-minute detail (live charts)
+timeframes: ["1m", "1h"]
+backfill_days: 1095          # ~3 years of hourly history
 backfill_days_1m: 30
 
 db_path: data/tradebot.db
 reports_dir: reports
 
-# Realistic trading costs - applied in backtests AND paper trading
+# Realistic trading costs - applied in backtests AND paper trading.
+# Smaller coins automatically get higher slippage (see tb/universe.py).
 costs:
   fee_rate: 0.001            # 0.1% per side (Binance spot taker)
-  slippage_bps: 5            # 0.05% worse fill than the quoted price
+  slippage_bps: 5            # 0.05% for the biggest coins
 
 # Hard risk rules. The learning loop may NEVER change these.
 risk:
-  risk_per_trade: 0.01       # lose at most 1% of equity if the stop is hit
-  max_position_pct: 0.50     # never put more than 50% of equity in one position
-  max_drawdown: 0.15         # strategy halts if equity falls 15% from its peak
-  daily_loss_limit: 0.03     # no new entries after losing 3% in a day (UTC)
-  stop_atr_mult: 2.5         # protective stop distance = 2.5 x ATR
+  risk_per_trade: 0.01       # lose at most 1% of a strategy's equity if its stop is hit
+  max_position_pct: 0.50     # never more than 50% of a strategy's equity in one trade
+  max_drawdown: 0.15         # strategy halts if it falls 15% from its peak
+  daily_loss_limit: 0.03     # strategy: no new entries after losing 3% in a day
+  stop_atr_mult: 2.5         # protective stop = 2.5 x ATR
+  # portfolio-wide (all strategies together)
+  max_open_positions: 8      # most trades open at once across everything
+  max_positions_per_coin: 1  # never stack two strategies on the same coin
+  portfolio_daily_loss_limit: 0.05   # all entries blocked after the whole book loses 5% in a day
+  btc_crash_guard: 0.05      # no new entries anywhere if BTC fell 5%+ in the last 24h
+
+lab:
+  every_days: 7              # rerun the Strategy Lab automatically each week
+  min_bars: 12000            # coins need ~500 days of hourly data to be tested
+  max_promoted: 10           # paper slots for strategies that pass every gate
+  max_probation: 5           # paper slots for near-misses (failed exactly one gate)
 
 paper:
-  starting_cash: 10000
+  starting_cash: 10000       # per strategy "sleeve"
   poll_seconds: 15
-  # Each entry is one independent paper portfolio
-  strategies:
-    - {name: breakout_btc,  strategy: breakout,       symbol: BTC/USDT, timeframe: 1h, params: {lookback: 48, vol_mult: 1.5, exit_lookback: 24}}
-    - {name: trend_btc,     strategy: ma_cross,       symbol: BTC/USDT, timeframe: 1h, params: {fast: 24, slow: 120}}
-    - {name: meanrev_eth,   strategy: mean_reversion, symbol: ETH/USDT, timeframe: 1h, params: {lookback: 48, entry_z: 2.0, trend_len: 200}}
+  strategies: []             # pinned strategies (always run). The Lab adds the rest automatically.
 
 recorder:
   poll_seconds: 10
