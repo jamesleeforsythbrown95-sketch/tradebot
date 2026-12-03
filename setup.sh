@@ -38,7 +38,7 @@ if [ ! -f .env ]; then
 fi
 
 echo "== 5/5 Building and starting (takes a few minutes) =="
-docker compose up -d --build
+bash update.sh
 sleep 5
 docker compose ps
 IP=$(curl -fsS -4 https://ifconfig.me 2>/dev/null || hostname -I | awk '{print $1}')

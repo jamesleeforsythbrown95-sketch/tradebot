@@ -20,10 +20,16 @@ EX = cfg["exchange"]
 # ---------- password gate ----------
 pw = os.environ.get("DASHBOARD_PASSWORD")
 if pw and not st.session_state.get("ok"):
-    entered = st.text_input("Password", type="password")
-    if entered == pw:
-        st.session_state.ok = True
-        st.rerun()
+    st.title("📈 Tradebot")
+    with st.form("login"):
+        entered = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Log in", type="primary", width="stretch")
+    if submitted:
+        if entered.strip() == pw.strip():
+            st.session_state.ok = True
+            st.rerun()
+        else:
+            st.error("Wrong password. Check capitals, and don't include the ' marks.")
     st.stop()
 
 
