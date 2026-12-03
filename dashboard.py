@@ -18,14 +18,22 @@ store = Store(cfg["db_path"])
 EX = cfg["exchange"]
 
 # ---------- password gate ----------
-pw = os.environ.get("DASHBOARD_PASSWORD")
+QUOTES = " \t\r\n'\"\u2018\u2019\u201c\u201d"
+
+
+def _norm(x: str) -> str:
+    """Forgive phone keyboards: stray spaces and straight/curly quote marks around the password."""
+    return (x or "").strip(QUOTES)
+
+
+pw = _norm(os.environ.get("DASHBOARD_PASSWORD"))
 if pw and not st.session_state.get("ok"):
     st.title("📈 Tradebot")
     with st.form("login"):
         entered = st.text_input("Password", type="password")
         submitted = st.form_submit_button("Log in", type="primary", width="stretch")
     if submitted:
-        if entered.strip() == pw.strip():
+        if _norm(entered) == pw:
             st.session_state.ok = True
             st.rerun()
         else:

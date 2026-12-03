@@ -34,7 +34,8 @@ if [ ! -f .env ]; then
     done
   fi
   [ -n "$PW" ] || PW=$(openssl rand -hex 8)   # unattended fallback; see .env
-  sed -i "s|^DASHBOARD_PASSWORD=.*|DASHBOARD_PASSWORD=$PW|" .env
+  # write safely even if the password contains & | / or quotes
+  PW="$PW" python3 -c "import os,re;p='.env';t=open(p).read();v=os.environ['PW'].strip(' \'\"\u2018\u2019\u201c\u201d');open(p,'w').write(re.sub(r'(?m)^DASHBOARD_PASSWORD=.*$',lambda m:'DASHBOARD_PASSWORD='+v,t))"
 fi
 
 echo "== 5/5 Building and starting (takes a few minutes) =="
