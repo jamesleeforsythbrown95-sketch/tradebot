@@ -10,6 +10,7 @@
 """
 import argparse
 import glob
+import json
 import os
 import time
 
@@ -73,9 +74,15 @@ def lab_service(store, cfg):
             ready = sum((store.last_candle_ts(cfg["exchange"], s, "1h") or 0) > now_ms() - 3 * 3_600_000 for s in syms)
             # wait for the coin list AND its price history before testing (fallback after 6h)
             data_ok = (bool(uni) and ready >= 0.8 * len(syms)) or time.time() - started > 6 * 3600
-            # coin list changed since the last run -> retest
-            if reports and uni and store.universe_age_days() * 86400 < time.time() - os.path.getmtime(reports[-1]):
-                age_days = 1e9
+            # last run didn't cover the current coin list -> retest
+            if reports and uni and data_ok:
+                try:
+                    last = json.load(open(reports[-1]))
+                    covered = {r["symbol"] for r in last.get("results", [])} | set(last.get("skipped_not_enough_history", []))
+                    if not set(syms) <= covered:
+                        age_days = 1e9
+                except (json.JSONDecodeError, OSError):
+                    age_days = 1e9
             if requested or (age_days >= cfg["lab"]["every_days"] and data_ok):
                 store.set_control("lab_request", "0")
                 store.set_control("lab_status", "running: starting")

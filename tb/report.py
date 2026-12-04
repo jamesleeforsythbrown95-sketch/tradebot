@@ -71,6 +71,24 @@ def gather(store: Store, cfg: dict, hours: int = 24) -> dict:
             "lab_status": store.control("lab_status", "idle")}
 
 
+def code_version() -> str:
+    """Deployed git commit, read straight from .git (no git binary needed in the container)."""
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".git")
+    try:
+        head = open(os.path.join(root, "HEAD")).read().strip()
+        if head.startswith("ref: "):
+            ref = head[5:]
+            p = os.path.join(root, ref)
+            if os.path.exists(p):
+                return open(p).read().strip()[:7]
+            for line in open(os.path.join(root, "packed-refs")):
+                if line.strip().endswith(ref):
+                    return line[:7]
+        return head[:7]
+    except OSError:
+        return "unknown"
+
+
 def _t(ms, tz="Pacific/Auckland", fmt="%d %b %H:%M"):
     return datetime.fromtimestamp(ms / 1000, ZoneInfo(tz)).strftime(fmt)
 
@@ -83,7 +101,7 @@ def claude_report(store: Store, cfg: dict, hours: int = 24) -> str:
     L = [f"TRADEBOT REPORT · {_t(d['now'], fmt='%a %d %b %Y %H:%M')} NZT · last {hours}h · PAPER MODE",
          "",
          "== SYSTEM ==",
-         f"Kill switch: {'ON' if d['kill'] else 'off'} · Coins followed: {d['coins']} · Lab: {d['lab_status']}"]
+         f"Code version: {code_version()} · Kill switch: {'ON' if d['kill'] else 'off'} · Coins followed: {d['coins']} · Lab: {d['lab_status']}"]
     for r in d["heartbeats"].itertuples():
         L.append(f"  {r.service}: last heartbeat {(d['now'] - r.ts) / 60000:.0f} min ago")
 
