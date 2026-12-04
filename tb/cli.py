@@ -5,6 +5,9 @@
   python -m tb.cli record            run the live recorder (forever)
   python -m tb.cli lab               run the Strategy Lab once (all coins)
   python -m tb.cli lab-service       rerun the Lab weekly / on request from the dashboard (forever)
+  python -m tb.cli intel             run the intel team: mood, smart money, news, auditor, analyst (forever)
+  python -m tb.cli audit             run the Performance Auditor once
+  python -m tb.cli analyst           ask the Claude Research Analyst for a review now
   python -m tb.cli paper             run the live paper trader (forever)
   python -m tb.cli demo-data         fill the DB with synthetic prices (offline testing only)
 """
@@ -73,13 +76,15 @@ def lab_service(store, cfg):
             syms = [u["symbol"] for u in uni] or active_symbols(store, cfg)
             ready = sum((store.last_candle_ts(cfg["exchange"], s, "1h") or 0) > now_ms() - 3 * 3_600_000 for s in syms)
             # wait for the coin list AND its price history before testing (fallback after 6h)
-            data_ok = (bool(uni) and ready >= 0.8 * len(syms)) or time.time() - started > 6 * 3600
+            fng_ok = not store.metric("MARKET", "fng").empty or time.time() - started > 1800
+            data_ok = (bool(uni) and ready >= 0.8 * len(syms) and fng_ok) or time.time() - started > 6 * 3600
             # last run didn't cover the current coin list -> retest
             if reports and uni and data_ok:
                 try:
                     last = json.load(open(reports[-1]))
                     covered = {r["symbol"] for r in last.get("results", [])} | set(last.get("skipped_not_enough_history", []))
-                    if not set(syms) <= covered:
+                    from .strategies import REGISTRY
+                    if not set(syms) <= covered or not set(REGISTRY) <= set(last.get("strategies_tested", [])):
                         age_days = 1e9
                 except (json.JSONDecodeError, OSError):
                     age_days = 1e9
@@ -89,6 +94,8 @@ def lab_service(store, cfg):
                 store.event("info", "lab", "Strategy Lab run started" + (" (requested from dashboard)" if requested else " (weekly)"))
                 run_lab(store, cfg, progress=lambda m: store.set_control("lab_status", "running: " + m.replace("[lab] ", "")))
                 store.set_control("lab_status", "idle")
+                if cfg.get("analyst", {}).get("enabled", True) and not requested:
+                    store.set_control("analyst_request", "1")      # weekly review right after the weekly Lab
         except Exception as e:
             store.event("error", "lab", f"{type(e).__name__}: {e}"[:500])
             store.set_control("lab_status", "idle")
@@ -96,9 +103,57 @@ def lab_service(store, cfg):
         time.sleep(60)
 
 
+def intel_service(store, cfg):
+    """Market Mood Watcher, Smart Money Tracker, News & Gov Watcher, Performance Auditor and
+    Claude Research Analyst, all on their own schedules."""
+    from .analyst import run_analyst
+    from .auditor import maybe_audit
+    from .intel import update_fear_greed, update_news, update_smart_money
+    from .market import make_exchange
+    from .universe import active_symbols
+    icfg = cfg.get("intel", {})
+    fex = make_exchange(cfg, futures=True)
+    perps = set()
+    last = {"news": 0, "fng": 0, "smart": 0}
+    store.set_control("analyst_status", "idle")
+    while True:
+        t = time.time()
+        jobs = [("news", 600, lambda: update_news(store, cfg)),
+                ("fng", 3600, lambda: update_fear_greed(store))]
+        if icfg.get("smart_money", True):
+            def smart():
+                if not perps:
+                    fex.load_markets()
+                    perps.update(m.split(":")[0] for m in fex.markets if m.endswith(":USDT"))
+                coins = [s for s in active_symbols(store, cfg) if s in perps][: icfg.get("smart_money_coins", 12)]
+                update_smart_money(store, cfg, fex, coins)
+            jobs.append(("smart", 900, smart))
+        for name, every, fn in jobs:
+            if t - last[name] >= every:
+                last[name] = t
+                try:
+                    fn()
+                except Exception as e:
+                    store.event("warn", "intel", f"{name}: {type(e).__name__}: {e}"[:300])
+        try:
+            maybe_audit(store, cfg)
+        except Exception as e:
+            store.event("error", "auditor", f"{type(e).__name__}: {e}"[:300])
+        if store.control("analyst_request", "0") == "1" and not store.control("lab_status", "idle").startswith("running"):
+            store.set_control("analyst_request", "0")
+            store.set_control("analyst_status", "writing")
+            try:
+                run_analyst(store, cfg)
+            except Exception as e:
+                store.event("error", "analyst", f"{type(e).__name__}: {e}"[:300])
+            store.set_control("analyst_status", "idle")
+        store.heartbeat("intel")
+        time.sleep(30)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["universe", "backfill", "record", "lab", "lab-service", "paper", "demo-data"])
+    ap.add_argument("cmd", choices=["universe", "backfill", "record", "lab", "lab-service", "intel", "audit", "analyst", "paper", "demo-data"])
     ap.add_argument("--config")
     ap.add_argument("--symbols", nargs="*")
     ap.add_argument("--strategies", nargs="*")
@@ -123,6 +178,14 @@ def main():
         print(f"Report saved: {path}")
     elif a.cmd == "lab-service":
         lab_service(store, cfg)
+    elif a.cmd == "intel":
+        intel_service(store, cfg)
+    elif a.cmd == "audit":
+        from .auditor import audit
+        print(json.dumps(audit(store, cfg), indent=1, default=str))
+    elif a.cmd == "analyst":
+        from .analyst import run_analyst
+        print(run_analyst(store, cfg))
     elif a.cmd == "paper":
         from .paper import PaperTrader
         PaperTrader(store, cfg).run_forever()

@@ -34,6 +34,11 @@ CREATE TABLE IF NOT EXISTS heartbeats(service TEXT PRIMARY KEY, ts INTEGER, info
 CREATE TABLE IF NOT EXISTS universe(
   symbol TEXT PRIMARY KEY, rank INTEGER, quote_volume REAL, slippage_bps REAL,
   active INTEGER, updated INTEGER);
+CREATE TABLE IF NOT EXISTS metrics(
+  symbol TEXT, name TEXT, ts INTEGER, value REAL, PRIMARY KEY(symbol, name, ts));
+CREATE TABLE IF NOT EXISTS news(
+  id TEXT PRIMARY KEY, ts INTEGER, source TEXT, title TEXT, link TEXT,
+  score INTEGER, tags TEXT, coins TEXT, alerted INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS funding(
   exchange TEXT, symbol TEXT, ts INTEGER, rate REAL, PRIMARY KEY(exchange, symbol, ts));
 """
@@ -162,6 +167,16 @@ class Store:
         m = pd.merge_asof(df[["ts"]].reset_index(), f.rename(columns={"rate": "funding"}), on="ts", direction="backward")
         df["funding"] = m["funding"].to_numpy()
         return df
+
+    # ---- generic time-series metrics (fear & greed, top-trader ratios, ...) --
+    def upsert_metric(self, symbol, name, rows):
+        with self.conn() as c:
+            c.executemany("INSERT OR REPLACE INTO metrics VALUES(?,?,?,?)",
+                          [(symbol, name, int(ts), float(v)) for ts, v in rows])
+
+    def metric(self, symbol, name, since_ms=0) -> pd.DataFrame:
+        return self.query("SELECT ts, value FROM metrics WHERE symbol=? AND name=? AND ts>=? ORDER BY ts",
+                          (symbol, name, int(since_ms)))
 
     def query(self, sql, params=()) -> pd.DataFrame:
         with self.conn() as c:

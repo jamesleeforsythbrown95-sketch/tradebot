@@ -138,8 +138,8 @@ with top_r:
             store.event("risk", "dashboard", "Kill switch ACTIVATED")
             st.rerun()
 
-t_home, t_coins, t_strats, t_lab, t_log, t_help = st.tabs(
-    ["🏠 Home", "🪙 Coins", "🤖 Strategies", "🧪 Lab", "📜 Activity", "📋 Report & Help"])
+t_home, t_intel, t_coins, t_strats, t_lab, t_log, t_help = st.tabs(
+    ["🏠 Home", "🧠 Intel", "🪙 Coins", "🤖 Strategies", "🧪 Lab", "📜 Activity", "📋 Report & Help"])
 
 
 # =========================== HOME ===========================
@@ -156,6 +156,15 @@ def home():
     today = (live.equity - live.day_start_equity).sum()
     open_n = int((pf.qty > 0).sum())
 
+    try:
+        from tb.intel import mood as _mood
+        m = _mood(store, cfg)
+        if m["fng"] is not None:
+            kind = "red" if m["fng"] <= 24 else "amber" if m["fng"] <= 44 else "green" if m["fng"] <= 74 else "amber"
+            label = f"Market mood: {m['label']} ({m['fng']}/100)"
+            st.markdown(f"{badge(label, kind)} <span class='muted'>{m['verdict']}</span>", unsafe_allow_html=True)
+    except Exception:
+        pass
     c1, c2 = st.columns(2)
     c1.metric("Total profit / loss", money(total_pnl), f"{total_pnl / capital:+.2%} of ${capital:,.0f} paper money")
     c2.metric("Today (since midnight UTC)", money(today), f"{today / max(live.day_start_equity.sum(), 1):+.2%}")
@@ -202,6 +211,87 @@ def home():
         st.markdown(f"{icon} **{f.symbol.split('/')[0]}** at {price_fmt(f.price)} "
                     f"<span class='muted'>· {NICE_NAMES.get(key, key)} · {f.reason} · {ago(f.ts)}</span>",
                     unsafe_allow_html=True)
+
+
+# =========================== INTEL ===========================
+@st.fragment(run_every="60s")
+def intel():
+    from tb.analyst import latest_review
+    from tb.auditor import latest_audit
+    from tb.intel import mood, news_feed, smart_money_table
+    m = mood(store, cfg)
+    st.markdown("#### 🌡️ Market mood")
+    if m["fng"] is None:
+        st.caption("Loading Fear & Greed data… (the intel bot fetches it hourly)")
+    else:
+        c1, c2 = st.columns(2)
+        c1.metric("Fear & Greed index", f"{m['fng']}/100 · {m['label']}",
+                  f"{m['fng'] - m['fng_week_ago']:+d} vs a week ago" if m["fng_week_ago"] is not None else None)
+        b = m["breadth"]
+        c2.metric("Coins in an uptrend", f"{b['up']} of {b['total']}" if b["total"] else "—",
+                  help="Followed coins trading above their 200-hour average")
+        st.caption(f"👉 {m['verdict']}")
+        f = store.metric("MARKET", "fng", now_ms() - 120 * 86_400_000)
+        if len(f):
+            fig = go.Figure(go.Scatter(x=nz_time(f.ts), y=f.value, mode="lines", line=dict(width=2)))
+            fig.add_hrect(y0=0, y1=25, fillcolor=RED, opacity=0.08, line_width=0)
+            fig.add_hrect(y0=75, y1=100, fillcolor=GREEN, opacity=0.08, line_width=0)
+            fig.update_layout(height=200, margin=dict(l=0, r=0, t=10, b=0), yaxis=dict(range=[0, 100]))
+            st.plotly_chart(fig, width="stretch")
+
+    st.markdown("#### 🐋 Smart money (Binance futures)")
+    st.caption("**Top traders long** = share of the biggest accounts' positions that bet on a rise. **Everyone long** = all accounts. "
+               "When the big players lean the opposite way to the crowd, the crowd is often wrong.")
+    sm = smart_money_table(store, [u["symbol"] for u in store.universe()])
+    if sm:
+        t = pd.DataFrame([{"Coin": r["symbol"].split("/")[0], "Top traders long": r["top_long"], "Everyone long": r["crowd_long"],
+                           "Gap": (r["top_long"] - r["crowd_long"]) if r["crowd_long"] is not None else None,
+                           "Open interest 24h": r["oi_24h"], "Buyers vs sellers": r["taker"]} for r in sm])
+        st.dataframe(t.style.format({"Top traders long": "{:.0%}", "Everyone long": "{:.0%}", "Gap": "{:+.0%}",
+                                     "Open interest 24h": "{:+.1%}", "Buyers vs sellers": "{:.2f}"}, na_rep="—"),
+                     width="stretch", hide_index=True)
+    else:
+        st.caption("Collecting… (updates every 15 minutes)")
+
+    st.markdown("#### 📰 News & government watch")
+    only = st.pills("Filter", ["🏛️ Government", "🚨 Hacks", "🤖 AI"], selection_mode="multi", key="newsf")
+    nf = news_feed(store, hours=72, limit=80)
+    tagmap = {"🏛️ Government": "government", "🚨 Hacks": "hack", "🤖 AI": "ai"}
+    if only:
+        nf = nf[nf.tags.fillna("").apply(lambda t: any(tagmap[o] in t for o in only))]
+    if nf.empty:
+        st.caption("No headlines yet (checked every 10 minutes).")
+    for r in nf.head(30).itertuples():
+        tone = badge(f"{r.score:+d}", "green" if r.score > 0 else "red" if r.score < 0 else "grey")
+        tags = " ".join({"government": "🏛️", "hack": "🚨", "ai": "🤖"}.get(t, "") for t in (r.tags or "").split(","))
+        st.markdown(f"{tone} {tags} [{r.title}]({r.link}) <span class='muted'>· {r.source} · {ago(r.ts)}</span>",
+                    unsafe_allow_html=True)
+
+    st.markdown("#### 🧑‍⚖️ Performance auditor")
+    aud = latest_audit(cfg)
+    if not aud or not aud["rows"]:
+        st.caption("Checks every paper strategy daily against what testing predicted. Nothing to audit yet.")
+    else:
+        st.caption(f"Last check {ago(aud['ts'])}.")
+        for r in aud["rows"]:
+            icon = "🔴" if r["verdict"].startswith("DEMOTED") else "🟢" if r["verdict"].startswith("READY") else "⚪"
+            st.markdown(f"{icon} **{r['strategy']}**: {r['verdict']} <span class='muted'>· {r['days']} days · "
+                        f"{r['trades']} trades · live {r['live_return']:+.1%}</span>", unsafe_allow_html=True)
+
+    st.markdown("#### 🧠 Claude research analyst")
+    text, when = latest_review(cfg)
+    status = store.control("analyst_status", "idle")
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        st.caption("Switched off: add ANTHROPIC_API_KEY to the server's .env file to get a weekly written review.")
+    else:
+        if status == "writing" or store.control("analyst_request", "0") == "1":
+            st.info("✍️ Analyst is writing a review (1–2 minutes)…")
+        elif st.button("Ask the analyst for a review now"):
+            store.set_control("analyst_request", "1")
+            st.rerun()
+    if text:
+        with st.expander(f"Latest review · {ago(when * 1000)}", expanded=True):
+            st.markdown(text)
 
 
 # =========================== COINS ===========================
@@ -440,6 +530,8 @@ def help_tab():
 
 with t_home:
     home()
+with t_intel:
+    intel()
 with t_coins:
     coins()
 with t_strats:

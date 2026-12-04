@@ -16,6 +16,7 @@ from .indicators import atr
 from .report import maybe_send_daily
 from .storage import Store, now_ms
 from .strategies import NICE_NAMES, make_target
+from .features import load as load_features
 from .universe import cfg_for
 
 HISTORY_BARS = 600
@@ -42,9 +43,12 @@ class PaperTrader:
                 self.store.event("info", "paper", f"Loaded {len(self._auto)} strategies chosen by the Lab")
         except FileNotFoundError:
             self._auto = []
+        from .backtest import load_blocklist
+        blocked = load_blocklist(self.cfg)
+        auto = [s for s in self._auto if s["name"] not in blocked]
         pinned = [{**s, "status": "pinned"} for s in self.cfg["paper"].get("strategies") or []]
         seen, out = set(), []
-        for s in pinned + self._auto:
+        for s in pinned + auto:
             if s["name"] not in seen:
                 seen.add(s["name"]); out.append(s)
         return out
@@ -142,7 +146,7 @@ class PaperTrader:
         p = self._load(s["name"])
         ex, sym, tf = self.cfg["exchange"], s["symbol"], s.get("timeframe", "1h")
         cfg = cfg_for(self.cfg, self.store, sym)
-        df = self.store.candles_with_funding(ex, sym, tf, limit=HISTORY_BARS + 1)
+        df = load_features(self.store, self.cfg, sym, tf, limit=HISTORY_BARS + 1)
         df = df[df["ts"] + TF_MS[tf] <= now]                       # closed bars only
         if len(df) < 50:
             return

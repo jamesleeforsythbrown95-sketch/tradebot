@@ -21,6 +21,7 @@ from .indicators import atr
 import os
 
 from .strategies import NICE_NAMES, PARAM_GRID, REGISTRY, make_target
+from .features import load as load_features
 from .universe import active_symbols, cfg_for
 
 
@@ -190,13 +191,15 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None):
     symbols = symbols or active_symbols(store, cfg)
     results, skipped = [], []
     for k, sym in enumerate(symbols):
-        df = store.candles_with_funding(cfg["exchange"], sym, tf)
+        df = load_features(store, cfg, sym, tf)
         if len(df) < cfg.get("lab", {}).get("min_bars", 12000):
             skipped.append(sym)
             continue
         ccfg = cfg_for(cfg, store, sym)
         for strat in strategies or list(REGISTRY):
             if strat == "funding_reversion" and df["funding"].notna().mean() < 0.5:
+                continue
+            if strat == "fear_bounce" and df["fng"].notna().mean() < 0.5:
                 continue
             msg = f"[lab] {k + 1}/{len(symbols)} {sym} {strat}"
             print(msg + " ...", flush=True)
@@ -222,7 +225,8 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None):
     with open(path, "w") as f:
         json.dump({"created": stamp, "config_costs": cfg["costs"], "config_risk": cfg["risk"],
                    "skipped_not_enough_history": skipped, "strategy_summary": summary,
-                   "paper_deployment": deploy, "results": results}, f, indent=1, default=str)
+                   "paper_deployment": deploy, "strategies_tested": list(strategies or REGISTRY),
+                   "results": results}, f, indent=1, default=str)
     auto = f"{cfg['reports_dir']}/paper_auto.json"
     with open(auto + ".tmp", "w") as f:
         json.dump({"created": stamp, "source": os.path.basename(path), "strategies": deploy}, f, indent=1)
@@ -231,6 +235,15 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None):
     store.event("info", "lab", f"Lab finished: {len(results)} tests on {len(symbols) - len(skipped)} coins, "
                                f"{n_pass} passed. {len(deploy)} sent to paper trading.")
     return path, results
+
+
+def load_blocklist(cfg):
+    """Strategies the Performance Auditor demoted (name -> until timestamp), still in force."""
+    try:
+        b = json.load(open(os.path.join(cfg["reports_dir"], "paper_blocklist.json")))
+        return {k: v for k, v in b.items() if v.get("until", 0) > datetime.now(timezone.utc).timestamp() * 1000}
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
 
 
 def summarize(results):
@@ -256,8 +269,12 @@ def choose_paper(results, cfg):
         base = r["symbol"].split("/")[0]
         return {"name": f"{r['strategy']}_{base}".lower(), "strategy": r["strategy"], "symbol": r["symbol"],
                 "timeframe": r["timeframe"], "params": r["recommended_params"], "status": status,
-                "oos_sharpe": r["out_of_sample"]["sharpe"], "oos_return": r["out_of_sample"]["total_return"]}
-    ranked = sorted(results, key=lambda r: -r["out_of_sample"]["sharpe"])
+                "oos_sharpe": r["out_of_sample"]["sharpe"], "oos_return": r["out_of_sample"]["total_return"],
+                "oos_max_dd": r["out_of_sample"]["max_drawdown"],
+                "oos_trades_per_year": round(r["out_of_sample"]["trades"] / max(len(r["windows"]) * 90 / 365, 0.25), 1)}
+    blocked = load_blocklist(cfg)
+    ranked = [r for r in sorted(results, key=lambda r: -r["out_of_sample"]["sharpe"])
+              if f"{r['strategy']}_{r['symbol'].split('/')[0]}".lower() not in blocked]
     used, promoted, probation = set(), [], []
     for r in ranked:
         if r["symbol"] in used:

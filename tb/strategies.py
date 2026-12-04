@@ -54,8 +54,35 @@ def funding_reversion(df, entry_funding=-0.0001, exit_funding=0.0001, trend_len=
     return _hold(entries, f3 > exit_funding)
 
 
+def fear_bounce(df, max_fng=20, exit_fng=50, confirm=24):
+    """Your thesis, made testable: when the whole market is in extreme fear (Fear & Greed at or
+    below max_fng), wait for this coin to show a first sign of recovery (closes above its
+    `confirm`-hour average), then buy. Exit when fear has faded (index above exit_fng) or price
+    breaks to a new 2-day low."""
+    f = df.get("fng")
+    if f is None or f.isna().all():
+        return pd.Series(0, index=df.index)
+    fearful = f.rolling(72, min_periods=1).min() <= max_fng          # extreme fear in the last 3 days
+    turning = (df["close"] > sma(df["close"], confirm)) & (df["close"].shift(1) <= sma(df["close"], confirm).shift(1))
+    exits = (f > exit_fng) | (df["close"] < df["low"].shift(1).rolling(48).min())
+    return _hold(fearful & turning, exits)
+
+
+def rotation(df, lookback=168, top_k=5, trend_len=200):
+    """Momentum rotation: own the strongest coins. Long while this coin ranks in the top `top_k`
+    of all followed coins by `lookback`-hour return, is above its own trend, and BTC is in an
+    uptrend. Exit when it drops out of the top 2x`top_k` or BTC turns down (-> cash)."""
+    rank, btc_up = df.get(f"rs_{lookback}"), df.get("btc_up")
+    if rank is None or rank.isna().all():
+        return pd.Series(0, index=df.index)
+    btc_ok = btc_up.fillna(0) > 0 if btc_up is not None else True
+    entries = (rank <= top_k) & (df["close"] > sma(df["close"], trend_len)) & btc_ok
+    exits = (rank > 2 * top_k) | ~btc_ok
+    return _hold(entries, exits)
+
+
 REGISTRY = {"breakout": breakout, "ma_cross": ma_cross, "mean_reversion": mean_reversion,
-            "funding_reversion": funding_reversion}
+            "funding_reversion": funding_reversion, "fear_bounce": fear_bounce, "rotation": rotation}
 
 # Search spaces (kept small on purpose: fewer combos = less luck-fitting).
 # "regime" is a filter applied on top of any strategy (see make_target).
@@ -66,15 +93,19 @@ PARAM_GRID = {
     "mean_reversion": {"lookback": [24, 48, 96], "entry_z": [1.5, 2.0, 2.5], "trend_len": [100, 200]},
     "funding_reversion": {"entry_funding": [-0.0002, -0.0001, -0.00003], "exit_funding": [0.00005, 0.0002],
                           "trend_len": [0, 200]},
+    "fear_bounce": {"max_fng": [15, 20, 25], "exit_fng": [40, 55], "confirm": [12, 24, 48]},
+    "rotation": {"lookback": [72, 168, 336], "top_k": [3, 5]},
 }
 
 NICE_NAMES = {"breakout": "Breakout", "ma_cross": "Trend follow", "mean_reversion": "Dip buyer",
-              "funding_reversion": "Crowd squeeze"}
+              "funding_reversion": "Crowd squeeze", "fear_bounce": "Fear bounce", "rotation": "Momentum rotation"}
 DESCRIPTIONS = {
     "breakout": "Buys when price breaks above its recent high with strong volume.",
     "ma_cross": "Rides trends: holds while the short-term average is above the long-term one.",
     "mean_reversion": "Buys sharp dips in an uptrend and sells when price recovers.",
     "funding_reversion": "Buys when futures traders are crowded into bets on a fall (a squeeze often follows).",
+    "fear_bounce": "Buys the first recovery after the whole market hits extreme fear; sells when fear fades.",
+    "rotation": "Holds only the strongest coins of the 30 while the market is rising; cash otherwise.",
 }
 
 

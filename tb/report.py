@@ -149,6 +149,27 @@ def claude_report(store: Store, cfg: dict, hours: int = 24) -> str:
                      f"{o['max_drawdown']:.1%} trades {o['trades']} vs hold {o.get('buy_hold_return', 0):+.1%} · "
                      f"holdout {h['total_return']:+.1%} · {'PASS' if not failed else 'failed: ' + ', '.join(failed)}")
 
+    try:
+        from .auditor import latest_audit
+        from .intel import mood, news_feed, smart_money_table
+        m = mood(store, cfg)
+        L += ["", "== MARKET INTEL ==",
+              f"Fear & Greed: {m['fng']} ({m['label']}), week ago {m['fng_week_ago']} · coins in uptrend: "
+              f"{m['breadth']['up']}/{m['breadth']['total']} · {m['verdict']}"]
+        for r in smart_money_table(store, [u["symbol"] for u in store.universe()][:8]):
+            L.append(f"  {r['symbol']}: top traders {r['top_long']:.0%} long vs crowd {(r['crowd_long'] or 0):.0%} · "
+                     f"OI 24h {(r['oi_24h'] or 0):+.1%}")
+        nf = news_feed(store, hours=hours, limit=200)
+        big = nf[(nf.score.abs() >= 2) | nf.tags.fillna("").str.contains("government")].head(12)
+        L.append(f"Headlines: {len(nf)} in period; notable:")
+        for r in big.itertuples():
+            L.append(f"  {r.score:+d} [{r.tags}] {r.title}")
+        aud = latest_audit(cfg)
+        if aud:
+            L.append("Auditor: " + "; ".join(f"{r['strategy']}: {r['verdict']}" for r in aud["rows"]) if aud["rows"] else "Auditor: nothing to audit yet")
+    except Exception as e:
+        L.append(f"(intel unavailable: {type(e).__name__})")
+
     ev = d["events"]
     L += ["", f"== RISK DECISIONS & PROBLEMS (last {hours}h) =="]
     for lvl, name in (("risk", "Risk decisions"), ("warn", "Warnings"), ("error", "Errors")):
@@ -178,6 +199,18 @@ def daily_summary(store: Store, cfg: dict) -> str:
         L.append(f"🏆 Best: {b['kind']} on {b['coin']} (${b['pnl_period']:+,.2f})")
         if w is not b:
             L.append(f"🥶 Worst: {w['kind']} on {w['coin']} (${w['pnl_period']:+,.2f})")
+    try:
+        from .intel import mood, news_feed
+        m = mood(store, cfg)
+        if m["fng"] is not None:
+            L.append(f"🌡️ Market mood: {m['label']} ({m['fng']}/100)")
+        gov = news_feed(store, hours=24, limit=100)
+        gov = gov[gov.tags.fillna("").str.contains("government")]
+        if len(gov):
+            g = gov.iloc[gov.score.abs().argmax()]
+            L.append(f"🏛️ Top gov headline: {g.title[:140]}")
+    except Exception:
+        pass
     halted = [x for x in live if x["status"] == "HALTED"]
     if halted:
         L.append(f"⚠️ Halted (needs your review): {', '.join(x['name'] for x in halted)}")

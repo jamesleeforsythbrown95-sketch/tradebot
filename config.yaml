@@ -53,6 +53,20 @@ paper:
   poll_seconds: 15
   strategies: []             # pinned strategies (always run). The Lab adds the rest automatically.
 
+intel:
+  smart_money: true          # Binance futures positioning (top traders vs crowd)
+  smart_money_coins: 12      # how many of the biggest coins to track
+  news_alerts: true          # Telegram for big government / hack headlines (max 1 per 20 min)
+
+auditor:
+  min_trades: 10             # trades needed before judging win rate
+  probation_days: 60         # probation strategies must be profitable by then
+  block_days: 30             # demoted strategies can't be re-selected for this long
+
+analyst:
+  enabled: true              # needs ANTHROPIC_API_KEY in .env; otherwise skipped
+  model: claude-sonnet-5-5
+
 alerts:
   daily_summary: true        # morning recap on Telegram
   daily_summary_hour: 8      # local time
