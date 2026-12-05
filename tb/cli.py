@@ -108,7 +108,7 @@ def intel_service(store, cfg):
     Claude Research Analyst, all on their own schedules."""
     from .analyst import run_analyst
     from .auditor import maybe_audit
-    from .intel import update_fear_greed, update_news, update_smart_money
+    from .intel import rescore_all, update_fear_greed, update_news, update_smart_money
     from .market import make_exchange
     from .universe import active_symbols
     icfg = cfg.get("intel", {})
@@ -116,6 +116,10 @@ def intel_service(store, cfg):
     perps = set()
     last = {"news": 0, "fng": 0, "smart": 0}
     store.set_control("analyst_status", "idle")
+    try:
+        rescore_all(store)
+    except Exception as e:
+        store.event("warn", "intel", f"rescore: {e}"[:200])
     while True:
         t = time.time()
         jobs = [("news", 600, lambda: update_news(store, cfg)),

@@ -120,19 +120,54 @@ NEG = {"hack": -3, "hacked": -3, "exploit": -3, "breach": -2, "stolen": -3, "dra
        "plunge": -2, "liquidation": -2, "liquidations": -2, "outflow": -1, "outflows": -1, "bearish": -2,
        "sell-off": -2, "selloff": -2, "rate hike": -2, "investigation": -2, "delist": -2, "insolvent": -3,
        "bankrupt": -3, "warning": -1, "fear": -1, "panic": -2, "seize": -1, "seized": -1}
-GOV = ["sec", "cftc", "treasury", "white house", "federal reserve", "fed ", "congress", "senate", "senator",
-       "regulator", "regulation", "government", "president", "doj", "irs", "ofac", "central bank", "lawmakers",
-       "bill", "executive order", "minister", "eu ", "mica", "ftc", "fbi", "strategic reserve"]
-HACK = ["hack", "exploit", "breach", "stolen", "drain", "vulnerab", "attack", "north korea", "lazarus"]
-AI = [" ai ", "ai-", "artificial intelligence", "anthropic", "openai", "mythos", "llm", "agent"]
+GOV = ["sec", "cftc", "us treasury", "treasury secretary", "treasury department", "white house", "federal reserve",
+       "fed", "fomc", "powell", "congress", "senate", "senator", "senators", "regulator", "regulators", "regulation",
+       "government", "president", "doj", "irs", "ofac", "fincen", "central bank", "lawmakers", "legislation",
+       "executive order", "minister", "eu", "mica", "ftc", "fbi", "strategic reserve", "occ", "fdic"]
+HACK = ["hack", "hacked", "hacker", "hackers", "exploit", "exploited", "breach", "stolen", "drained",
+        "vulnerability", "vulnerabilities", "attack", "attacker", "north korea", "lazarus"]
+AI = ["ai", "artificial intelligence", "anthropic", "openai", "mythos", "llm", "ai agent", "ai agents"]
+
+
+def _has(text: str, phrase: str) -> bool:
+    """Whole-word match, so 'ban' doesn't match 'bank' and 'bill' doesn't match 'billion'."""
+    p = phrase.strip()
+    suffix = "" if p in NO_SUFFIX else r"(?:s|es|d|ed|ing)?"     # reassure -> reassures/reassured
+    return re.search(rf"(?<![a-z0-9]){re.escape(p)}{suffix}(?![a-z0-9])", text) is not None
+
+
+NO_SUFFIX = {"breach", "ai", "sec", "fed", "eu", "occ", "irs", "doj", "ftc", "fbi", "llm", "ban"}
+
+
+def _dedupe(words: dict) -> dict:
+    """Drop 'inflows' when 'inflow' is listed (the suffix rule already covers it) to avoid double counting."""
+    return {k: v for k, v in words.items()
+            if not any(k == b + suf for b in words if b != k and b not in NO_SUFFIX for suf in ("s", "es", "d", "ed", "ing"))}
+
+
+POS, NEG = _dedupe(POS), _dedupe(NEG)
 
 
 def score_headline(title: str, coins_map: dict):
-    t = " " + title.lower() + " "
-    score = sum(v for k, v in POS.items() if k in t) + sum(v for k, v in NEG.items() if k in t)
-    tags = [name for name, words in (("government", GOV), ("hack", HACK), ("ai", AI)) if any(w in t for w in words)]
+    t = title.lower().replace("\u2019", "'")
+    score = sum(v for k, v in POS.items() if _has(t, k)) + sum(v for k, v in NEG.items() if _has(t, k))
+    tags = [name for name, words in (("government", GOV), ("hack", HACK), ("ai", AI)) if any(_has(t, w) for w in words)]
+    # "Treasury" = the US Treasury, unless it's a company's "bitcoin treasury"
+    if "government" not in tags and _has(t, "treasury") and not re.search(
+            r"(bitcoin|btc|crypto|ether|eth|sol|corporate|digital asset|largest)\W+treasur", t):
+        tags.insert(0, "government")
     coins = sorted({sym for key, sym in coins_map.items() if re.search(rf"\b{re.escape(key)}\b", t)})
     return max(-5, min(5, score)), tags, coins
+
+
+def rescore_all(store: Store):
+    """Re-score stored headlines (after scoring rules improve)."""
+    cmap = coins_map(store)
+    rows = store.query("SELECT id, title FROM news")
+    with store.conn() as c:
+        for r in rows.itertuples():
+            sc, tags, coins = score_headline(r.title, cmap)
+            c.execute("UPDATE news SET score=?, tags=?, coins=? WHERE id=?", (sc, ",".join(tags), ",".join(coins), r.id))
 
 
 def coins_map(store: Store):

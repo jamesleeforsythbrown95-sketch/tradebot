@@ -44,7 +44,7 @@ risk:
 
 lab:
   every_days: 7              # rerun the Strategy Lab automatically each week
-  min_bars: 12000            # coins need ~500 days of hourly data to be tested
+  min_bars: 13700            # coins need ~570 days of hourly data (12-month train + 3-month test + 20% holdout)
   max_promoted: 10           # paper slots for strategies that pass every gate
   max_probation: 5           # paper slots for near-misses (failed exactly one gate)
 
