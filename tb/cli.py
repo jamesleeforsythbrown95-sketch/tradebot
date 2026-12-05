@@ -82,9 +82,11 @@ def lab_service(store, cfg):
             if reports and uni and data_ok:
                 try:
                     last = json.load(open(reports[-1]))
-                    covered = {r["symbol"] for r in last.get("results", [])} | set(last.get("skipped_not_enough_history", []))
+                    covered = ({r["symbol"] for r in last.get("results", [])} | set(last.get("skipped_not_enough_history", []))
+                               | set(last.get("symbols_attempted", [])))
                     from .strategies import REGISTRY
-                    if not set(syms) <= covered or not set(REGISTRY) <= set(last.get("strategies_tested", [])):
+                    gap = not set(syms) <= covered or not set(REGISTRY) <= set(last.get("strategies_tested", []))
+                    if gap and time.time() - os.path.getmtime(reports[-1]) > 6 * 3600:   # at most every 6h
                         age_days = 1e9
                 except (json.JSONDecodeError, OSError):
                     age_days = 1e9

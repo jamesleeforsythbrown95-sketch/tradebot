@@ -225,7 +225,7 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None):
     with open(path, "w") as f:
         json.dump({"created": stamp, "config_costs": cfg["costs"], "config_risk": cfg["risk"],
                    "skipped_not_enough_history": skipped, "strategy_summary": summary,
-                   "paper_deployment": deploy, "strategies_tested": list(strategies or REGISTRY),
+                   "paper_deployment": deploy, "strategies_tested": list(strategies or REGISTRY), "symbols_attempted": list(symbols),
                    "results": results}, f, indent=1, default=str)
     auto = f"{cfg['reports_dir']}/paper_auto.json"
     with open(auto + ".tmp", "w") as f:

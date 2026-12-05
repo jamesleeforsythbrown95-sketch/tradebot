@@ -189,9 +189,13 @@ def update_news(store: Store, cfg):
     for source, url in cfg.get("intel", {}).get("news_feeds", FEEDS).items():
         try:
             feed = feedparser.parse(requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0 tradebot"}).content)
-        except Exception as e:
-            store.event("warn", "news", f"{source}: {type(e).__name__}"[:200])
+        except Exception as e:   # slow/unreachable feed: try again next round; only log if it keeps failing
+            fails = int(store.control(f"newsfail_{source}", "0")) + 1
+            store.set_control(f"newsfail_{source}", str(fails))
+            if fails in (6, 36, 144):
+                store.event("warn", "news", f"{source} unreachable {fails} times in a row ({type(e).__name__})")
             continue
+        store.set_control(f"newsfail_{source}", "0")
         for e in feed.entries[:40]:
             title = (e.get("title") or "").strip()
             if not title:
