@@ -81,8 +81,52 @@ def rotation(df, lookback=168, top_k=5, trend_len=200):
     return _hold(entries, exits)
 
 
+def _hold_max(entries, exits, max_bars):
+    """Like _hold, but also exits after max_bars (a time stop)."""
+    e, x = entries.fillna(False).to_numpy(), exits.fillna(False).to_numpy()
+    out, pos, held = np.zeros(len(e), dtype=int), 0, 0
+    for i in range(len(e)):
+        if pos:
+            held += 1
+            if x[i] or held >= max_bars:
+                pos = 0
+        elif e[i]:
+            pos, held = 1, 0
+        out[i] = pos
+    return pd.Series(out, index=entries.index)
+
+
+def fear_fading(df, low=15, trigger=25, exit_fng=55):
+    """Your thesis, improved: don't buy the first bounce in a panic. Wait until the Fear & Greed
+    index has hit an extreme low (<= low) in the last 2 weeks AND then climbs back above `trigger`
+    (fear is fading), with price above its 2-day average. Exit when greed returns (>= exit_fng)
+    or price makes a new 1-week low."""
+    f = df.get("fng")
+    if f is None or f.isna().all():
+        return pd.Series(0, index=df.index)
+    was_extreme = f.rolling(24 * 14, min_periods=1).min() <= low
+    crossed = (f > trigger) & (f.shift(1) <= trigger)
+    recent_cross = crossed.rolling(24, min_periods=1).max().astype(bool)        # within the last day
+    entries = was_extreme & recent_cross & (df["close"] > sma(df["close"], 48))
+    exits = (f >= exit_fng) | (df["close"] < df["low"].shift(1).rolling(168).min())
+    return _hold(entries, exits)
+
+
+def crash_rebound(df, drop=0.15, bounce=0.05, hold=120):
+    """After a crash (price fell `drop` or more from its 2-day high), buy once it has bounced
+    `bounce` off the low AND broken above its last 6-hour high. Exit after `hold` hours, or if
+    price falls back below the crash low."""
+    hi48 = df["high"].rolling(48).max()
+    low24 = df["low"].rolling(24).min()
+    crashed = (low24 / hi48.shift(24) - 1) <= -drop
+    entries = crashed & (df["close"] >= low24 * (1 + bounce)) & (df["close"] > df["high"].shift(1).rolling(6).max())
+    exits = df["close"] < low24.shift(1)
+    return _hold_max(entries, exits, hold)
+
+
 REGISTRY = {"breakout": breakout, "ma_cross": ma_cross, "mean_reversion": mean_reversion,
-            "funding_reversion": funding_reversion, "fear_bounce": fear_bounce, "rotation": rotation}
+            "funding_reversion": funding_reversion, "fear_bounce": fear_bounce, "rotation": rotation,
+            "fear_fading": fear_fading, "crash_rebound": crash_rebound}
 
 # Search spaces (kept small on purpose: fewer combos = less luck-fitting).
 # "regime" is a filter applied on top of any strategy (see make_target).
@@ -95,10 +139,13 @@ PARAM_GRID = {
                           "trend_len": [0, 200]},
     "fear_bounce": {"max_fng": [15, 20, 25], "exit_fng": [40, 55], "confirm": [12, 24, 48]},
     "rotation": {"lookback": [72, 168, 336], "top_k": [3, 5]},
+    "fear_fading": {"low": [10, 15, 20], "trigger": [20, 25, 30], "exit_fng": [45, 60]},
+    "crash_rebound": {"drop": [0.10, 0.15, 0.20], "bounce": [0.03, 0.06], "hold": [72, 168]},
 }
 
 NICE_NAMES = {"breakout": "Breakout", "ma_cross": "Trend follow", "mean_reversion": "Dip buyer",
-              "funding_reversion": "Crowd squeeze", "fear_bounce": "Fear bounce", "rotation": "Momentum rotation"}
+              "funding_reversion": "Crowd squeeze", "fear_bounce": "Fear bounce", "rotation": "Momentum rotation",
+              "fear_fading": "Fear fading", "crash_rebound": "Crash rebound"}
 DESCRIPTIONS = {
     "breakout": "Buys when price breaks above its recent high with strong volume.",
     "ma_cross": "Rides trends: holds while the short-term average is above the long-term one.",
@@ -106,6 +153,8 @@ DESCRIPTIONS = {
     "funding_reversion": "Buys when futures traders are crowded into bets on a fall (a squeeze often follows).",
     "fear_bounce": "Buys the first recovery after the whole market hits extreme fear; sells when fear fades.",
     "rotation": "Holds only the strongest coins of the 30 while the market is rising; cash otherwise.",
+    "fear_fading": "Waits for extreme fear to start fading (index climbing back up), then buys; sells when greed returns.",
+    "crash_rebound": "After a 15%+ crash, buys the first strong recovery and holds for a few days with a tight stop.",
 }
 
 

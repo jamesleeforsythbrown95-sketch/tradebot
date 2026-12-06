@@ -95,12 +95,14 @@ def auto_meta():
 def strat_meta(name):
     meta, _ = auto_meta()
     pinned = {s["name"]: {**s, "status": "pinned"} for s in cfg["paper"].get("strategies") or []}
-    m = meta.get(name) or pinned.get(name)
+    from tb.scoreboard import _meta as _all_meta
+    m = meta.get(name) or pinned.get(name) or _all_meta(cfg).get(name)
     key = (m or {}).get("strategy") or name.rsplit("_", 1)[0]
     return key, (m or {}).get("status", "—"), (m or {}).get("params", {})
 
 
 STATUS_BADGE = {"promoted": ("Passed all tests", "green"), "probation": ("On probation", "amber"),
+                "experimental": ("Experimental", "grey"),
                 "pinned": ("Pinned", "grey"), "—": ("Manual", "grey")}
 
 
@@ -361,6 +363,19 @@ def strategies():
         st.caption(f"Strategies chosen by the Strategy Lab run of {created[:8]}. "
                    "**Passed all tests** = cleared every check. **On probation** = narrowly missed one check, "
                    "so it's being watched with paper money only.")
+    from tb.scoreboard import scoreboard
+    st.markdown("#### 🏅 Scoreboard: live paper profit / loss")
+    st.caption("Grades need 3+ completed trades. **A** over +5% with a small worst fall · **B** over +2% · **C** break-even or better "
+               "· **D** small loss · **F** over −3%. Lanes: **promoted** passed every test · **probation** narrowly missed one · "
+               "**experimental** your ideas, being tried live with paper money.")
+    sb = scoreboard(store, cfg)
+    if not sb.empty:
+        st.dataframe(sb.drop(columns=["name", "Lab Sharpe"]).style.format(
+            {"P&L $": lambda v: money(v), "P&L %": "{:+.2%}", "Win rate": "{:.0%}", "Avg trade": "{:+.2%}",
+             "Best": "{:+.2%}", "Worst": "{:+.2%}", "Worst fall": "{:.1%}"}, na_rep="—")
+            .map(lambda v: f"color: {GREEN}" if isinstance(v, float) and v > 0 else f"color: {RED}" if isinstance(v, float) and v < 0 else "",
+                 subset=["P&L $", "P&L %"]), width="stretch", hide_index=True)
+    st.divider()
     fills = store.query("SELECT strategy, side, price FROM fills ORDER BY id")
     show_retired = st.toggle("Show retired strategies", value=False)
     for r in pf.sort_values("pnl", ascending=False).itertuples():

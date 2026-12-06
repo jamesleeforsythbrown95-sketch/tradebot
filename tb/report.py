@@ -38,7 +38,8 @@ def _price(store, cfg, sym, fallback):
 def gather(store: Store, cfg: dict, hours: int = 24) -> dict:
     now, since = now_ms(), now_ms() - hours * 3_600_000
     start = float(cfg["paper"]["starting_cash"])
-    auto = _auto(cfg)
+    from .scoreboard import _meta
+    auto = {**_meta(cfg), **_auto(cfg)}
     pf = store.query("SELECT * FROM portfolio")
     fills = store.query("SELECT * FROM fills ORDER BY id")
     eq_then = store.query("SELECT strategy, equity FROM equity e WHERE ts = (SELECT MAX(ts) FROM equity "
@@ -113,6 +114,8 @@ def claude_report(store: Store, cfg: dict, hours: int = 24) -> str:
           f"Strategies: {len(live)} running, {len(s) - len(live)} retired · open trades: {sum(x['holding'] for x in s)}"
           f"/{cfg['risk']['max_open_positions']}"]
 
+    from .scoreboard import scoreboard_text
+    L += ["", "== SCOREBOARD (live paper P&L, graded A-F; 'Too early' = under 3 trades) ==", scoreboard_text(store, cfg)]
     L += ["", "== STRATEGIES (paper) =="]
     for x in sorted(s, key=lambda x: -x["pnl"]):
         wr = f"{x['wins']}/{x['trades']} wins" if x["trades"] else "no closed trades"
@@ -193,6 +196,11 @@ def daily_summary(store: Store, cfg: dict) -> str:
          f"💰 Total since start: ${tot:+,.2f}",
          f"🤖 {len(live)} {'strategy' if len(live) == 1 else 'strategies'} running · {sum(x['holding'] for x in s)} open trades",
          f"🔁 {len(d['recent_fills'])} trades in the last 24h"]
+    try:
+        from .scoreboard import scoreboard_text
+        L += ["", "🏅 Scoreboard (top 5):", scoreboard_text(store, cfg, top=5), ""]
+    except Exception:
+        pass
     movers = sorted([x for x in live if x["pnl_period"]], key=lambda x: -x["pnl_period"])
     if movers:
         b, w = movers[0], movers[-1]

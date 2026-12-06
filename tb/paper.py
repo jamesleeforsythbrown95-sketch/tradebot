@@ -47,6 +47,11 @@ class PaperTrader:
         blocked = load_blocklist(self.cfg)
         auto = [s for s in self._auto if s["name"] not in blocked]
         pinned = [{**s, "status": "pinned"} for s in self.cfg["paper"].get("strategies") or []]
+        # experimental lane: trade live with PAPER money to learn, even without passing the Lab
+        for e in self.cfg["paper"].get("experimental") or []:
+            for sym in e["symbols"]:
+                pinned.append({"name": f"exp_{e['strategy']}_{sym.split('/')[0]}".lower(), "strategy": e["strategy"],
+                               "symbol": sym, "timeframe": "1h", "params": e.get("params", {}), "status": "experimental"})
         seen, out = set(), []
         for s in pinned + auto:
             if s["name"] not in seen:

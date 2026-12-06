@@ -199,7 +199,7 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None):
         for strat in strategies or list(REGISTRY):
             if strat == "funding_reversion" and df["funding"].notna().mean() < 0.5:
                 continue
-            if strat == "fear_bounce" and df["fng"].notna().mean() < 0.5:
+            if strat in ("fear_bounce", "fear_fading") and df["fng"].notna().mean() < 0.5:
                 continue
             msg = f"[lab] {k + 1}/{len(symbols)} {sym} {strat}"
             print(msg + " ...", flush=True)
