@@ -23,6 +23,11 @@ HISTORY_BARS = 600
 ACTIVE, HALTED, RETIRED = 0, 1, 2
 
 
+def _px(x):
+    """Readable price: $46,137.90 / $61.74 / $0.003412 (never scientific notation)."""
+    return f"${x:,.2f}" if x >= 1 else f"${x:.6f}".rstrip("0")
+
+
 def _utc_day(ms):
     return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d")
 
@@ -93,10 +98,10 @@ class PaperTrader:
                       (now_ms(), p["strategy"], p["symbol"], side, qty, price, fee, reason))
         coin = p["symbol"].split("/")[0]
         if side == "buy":
-            msg = f"🟢 PAPER BUY {coin} @ ${price:,.4g}\n{p['strategy']} · {reason}"
+            msg = f"🟢 PAPER BUY {coin} @ {_px(price)}\n{p['strategy']} · {reason}"
         else:
             pnl = (price / p["entry_price"] - 1) if p["entry_price"] else 0
-            msg = f"{'✅' if pnl > 0 else '🔴'} PAPER SELL {coin} @ ${price:,.4g} ({pnl:+.1%})\n{p['strategy']} · {reason}"
+            msg = f"{'✅' if pnl > 0 else '🔴'} PAPER SELL {coin} @ {_px(price)} ({pnl:+.1%})\n{p['strategy']} · {reason}"
         self.store.event("trade", p["strategy"], msg.replace("\n", " · "))
         alerts.send(msg)
 
@@ -135,7 +140,7 @@ class PaperTrader:
         fee_amt = qty * fill * fee
         p["cash"] -= qty * fill + fee_amt
         p.update(qty=qty, entry_price=fill, stop=stop)
-        self._fill(p, "buy", qty, fill, fee_amt, f"signal, stop ${stop:,.4g}")
+        self._fill(p, "buy", qty, fill, fee_amt, f"signal, safety stop {_px(stop)}")
 
     def _sell(self, p, price, reason, cfg):
         fill = R.sell_fill(price, cfg["costs"])
