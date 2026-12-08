@@ -39,10 +39,18 @@ services:
     restart: unless-stopped
     depends_on: [recorder]
 
-  dashboard:
+  app:
+    build: .
+    command: uvicorn app.server:app --host 0.0.0.0 --port 8000 --proxy-headers
+    env_file: .env
+    ports: ["8501:8000"]          # the phone app lives at http://SERVER:8501
+    volumes: ["./data:/app/data", "./reports:/app/reports", "./config.yaml:/app/config.yaml"]
+    restart: unless-stopped
+
+  dashboard:                     # classic detailed dashboard: http://SERVER:8502
     build: .
     command: streamlit run dashboard.py --server.port 8501 --server.address 0.0.0.0 --server.headless true
     env_file: .env
-    ports: ["8501:8501"]
+    ports: ["8502:8501"]
     volumes: ["./data:/app/data", "./reports:/app/reports", "./config.yaml:/app/config.yaml"]
     restart: unless-stopped
