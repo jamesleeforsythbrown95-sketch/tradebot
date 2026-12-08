@@ -68,10 +68,12 @@ def fetch_bars(syms, start: datetime, end: datetime | None = None, timeframe="1D
         try:
             params = {"symbols": ",".join(syms), "timeframe": timeframe, "start": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
                       "limit": 10000, "adjustment": "all", "feed": feed}
+            if end is None and feed == "sip":
+                end = datetime.now(timezone.utc) - timedelta(minutes=20)
             if end is not None:
+                if start >= end:
+                    return {}
                 params["end"] = end.strftime("%Y-%m-%dT%H:%M:%SZ")
-            elif feed == "sip":
-                params["end"] = (datetime.now(timezone.utc) - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
             out = {}
             while True:
                 d = _get(f"{DATA_URL}/stocks/bars", params)
@@ -82,7 +84,7 @@ def fetch_bars(syms, start: datetime, end: datetime | None = None, timeframe="1D
                 params["page_token"] = d["next_page_token"]
             return out
         except requests.HTTPError as e:
-            if feed == "iex" or e.response is None or e.response.status_code not in (401, 403, 422):
+            if feed == "iex" or e.response is None or e.response.status_code not in (400, 401, 403, 422):
                 raise
     return out
 
@@ -93,13 +95,17 @@ def _rows(bars):
 
 def backfill_stocks(store: Store, cfg):
     scfg = cfg["stocks"]
-    syms = symbols(cfg)
+    now = datetime.now(timezone.utc)
     starts = {}
-    for s in syms:
+    for s in symbols(cfg):
         last = store.last_candle_ts(EXCHANGE, s, "1d")
-        starts[s] = (datetime.fromtimestamp(last / 1000, timezone.utc) + timedelta(days=1)) if last else \
-            datetime.now(timezone.utc) - timedelta(days=scfg.get("history_days", 3650))
-    earliest = min(starts.values())
+        start = (datetime.fromtimestamp(last / 1000, timezone.utc) + timedelta(days=1)) if last else \
+            now - timedelta(days=scfg.get("history_days", 3650))
+        if start < now - timedelta(hours=2):          # already up to date -> nothing to ask for
+            starts[s] = start
+    if not starts:
+        return 0
+    syms = list(starts)
     total = 0
     for i in range(0, len(syms), 25):                         # batch symbols per request
         chunk = syms[i:i + 25]
@@ -107,7 +113,7 @@ def backfill_stocks(store: Store, cfg):
         for s, b in bars.items():
             total += store.upsert_candles(EXCHANGE, s, "1d", _rows(b))
     if total:
-        store.event("info", "stocks", f"Stock history: +{total} daily candles ({len(syms)} symbols since {earliest:%Y-%m-%d})")
+        store.event("info", "stocks", f"Stock history: +{total} daily candles for {len(syms)} symbols")
     return total
 
 
@@ -132,10 +138,13 @@ def record_stocks_forever(store: Store, cfg):
     last_backfill = 0.0
     failures = 0
     while True:
-        try:
-            if time.time() - last_backfill > 6 * 3600:
+        if time.time() - last_backfill > 6 * 3600:
+            last_backfill = time.time()                 # retry history at most every 6h, even on failure
+            try:
                 backfill_stocks(store, cfg)
-                last_backfill = time.time()
+            except Exception as e:
+                store.event("warn", "stocks", f"history: {type(e).__name__}: {e}"[:300])
+        try:
             is_open = market_open()
             if is_open or time.time() % 1800 < 60:            # every minute when open, every 30 min otherwise
                 update_prices(store, cfg)
@@ -143,8 +152,9 @@ def record_stocks_forever(store: Store, cfg):
             failures = 0
         except Exception as e:
             failures += 1
-            store.event("warn", "stocks", f"{type(e).__name__}: {e}"[:300])
-            time.sleep(min(600, 30 * 2 ** min(failures, 4)))
+            if failures in (1, 5, 20) or failures % 60 == 0:
+                store.event("warn", "stocks", f"prices: {type(e).__name__}: {e}"[:300])
+            time.sleep(min(300, 30 * 2 ** min(failures, 3)))
             continue
         time.sleep(60)
 
