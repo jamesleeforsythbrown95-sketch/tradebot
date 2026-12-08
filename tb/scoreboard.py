@@ -6,7 +6,8 @@ Grade (needs at least 3 completed trades, otherwise 'Too early'):
   C  return >= 0%
   D  return > -3%
   F  worse than -3%
-The grade is about LIVE paper results only. 'Lab' shows how the same idea did in testing."""
+The grade is about LIVE paper results only. Shadow = trades a safety rule blocked, tracked
+as if they'd happened (supporting evidence only; slightly optimistic). 'Lab' shows how the same idea did in testing."""
 import json
 import os
 
@@ -44,6 +45,7 @@ def scoreboard(store: Store, cfg, include_retired=False) -> pd.DataFrame:
     meta = _meta(cfg)
     pf = store.query("SELECT * FROM portfolio")
     fills = store.query("SELECT strategy, ts, side, price, fee, qty FROM fills ORDER BY id")
+    shadows = store.query("SELECT strategy, ret, exit_ts FROM shadow")
     rows = []
     for p in pf.itertuples():
         if p.halted == 2 and not include_retired:
@@ -67,6 +69,10 @@ def scoreboard(store: Store, cfg, include_retired=False) -> pd.DataFrame:
             "Avg trade": (sum(trade_rets) / len(trade_rets)) if trade_rets else None,
             "Best": max(trade_rets) if trade_rets else None, "Worst": min(trade_rets) if trade_rets else None,
             "Worst fall": dd, "Grade": grade(ret, dd, len(trade_rets)),
+            "Shadow trades": int(((shadows.strategy == p.strategy) & shadows.exit_ts.notna()).sum()),
+            "Shadow avg": shadows[(shadows.strategy == p.strategy) & shadows.ret.notna()].ret.mean()
+            if ((shadows.strategy == p.strategy) & shadows.ret.notna()).any() else None,
+            "Shadow open": int(((shadows.strategy == p.strategy) & shadows.exit_ts.isna()).sum()),
             "Lab Sharpe": m.get("oos_sharpe"), "name": p.strategy})
     df = pd.DataFrame(rows)
     if not df.empty:
@@ -81,6 +87,10 @@ def scoreboard_text(store: Store, cfg, top=None) -> str:
     lines = []
     for i, r in enumerate(sb.head(top or len(sb)).to_dict("records"), 1):
         wr = f"{r['Win rate']:.0%} wins" if r["Trades"] else "no trades yet"
+        sh = ""
+        if r["Shadow trades"] or r["Shadow open"]:
+            avg = f", avg {r['Shadow avg']:+.2%}" if r["Shadow avg"] is not None and r["Shadow avg"] == r["Shadow avg"] else ""
+            sh = f" · 👻 shadow: {r['Shadow trades']} closed{avg}" + (", 1 open" if r["Shadow open"] else "")
         lines.append(f"{i}. [{r['Grade']}] {r['Strategy']} on {r['Coin']} ({r['Lane']}): {r['P&L %']:+.2%} "
-                     f"(${r['P&L $']:+,.0f}) · {r['Trades']} trades, {wr} · worst fall {r['Worst fall']:.1%}")
+                     f"(${r['P&L $']:+,.0f}) · {r['Trades']} trades, {wr} · worst fall {r['Worst fall']:.1%}{sh}")
     return "\n".join(lines)

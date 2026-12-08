@@ -367,12 +367,13 @@ def strategies():
     st.markdown("#### 🏅 Scoreboard: live paper profit / loss")
     st.caption("Grades need 3+ completed trades. **A** over +5% with a small worst fall · **B** over +2% · **C** break-even or better "
                "· **D** small loss · **F** over −3%. Lanes: **promoted** passed every test · **probation** narrowly missed one · "
-               "**experimental** your ideas, being tried live with paper money.")
+               "**experimental** your ideas, being tried live with paper money. "
+               "👻 **Shadow** = buys a safety rule blocked, tracked as if they'd happened (no money; slightly optimistic).")
     sb = scoreboard(store, cfg)
     if not sb.empty:
         st.dataframe(sb.drop(columns=["name", "Lab Sharpe"]).style.format(
             {"P&L $": lambda v: money(v), "P&L %": "{:+.2%}", "Win rate": "{:.0%}", "Avg trade": "{:+.2%}",
-             "Best": "{:+.2%}", "Worst": "{:+.2%}", "Worst fall": "{:.1%}"}, na_rep="—")
+             "Best": "{:+.2%}", "Worst": "{:+.2%}", "Worst fall": "{:.1%}", "Shadow avg": "{:+.2%}"}, na_rep="—")
             .map(lambda v: f"color: {GREEN}" if isinstance(v, float) and v > 0 else f"color: {RED}" if isinstance(v, float) and v < 0 else "",
                  subset=["P&L $", "P&L %"]), width="stretch", hide_index=True)
     st.divider()

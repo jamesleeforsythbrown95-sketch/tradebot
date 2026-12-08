@@ -132,6 +132,15 @@ def claude_report(store: Store, cfg: dict, hours: int = 24) -> str:
     for f in d["recent_fills"].itertuples():
         L.append(f"- {_t(f.ts)} {f.side.upper()} {f.symbol} @ {f.price:.6g} · {f.strategy} · {f.reason}")
 
+    sh = store.query("SELECT * FROM shadow WHERE entry_ts >= ? OR exit_ts >= ? OR exit_ts IS NULL ORDER BY id",
+                     (d["now"] - hours * 3_600_000, d["now"] - hours * 3_600_000))
+    L += ["", f"== SHADOW TRADES (blocked by a safety rule, tracked without money; last {hours}h + open) =="]
+    if sh.empty:
+        L.append("none")
+    for r in sh.itertuples():
+        state = f"closed {r.ret:+.2%} ({r.exit_reason})" if r.exit_ts else "open"
+        L.append(f"- {r.strategy} {r.symbol} entry {r.entry_price:.6g} · {state} · blocked by: {r.blocked_by}")
+
     lab = d["lab"]
     L += ["", "== LATEST STRATEGY LAB =="]
     if not lab:

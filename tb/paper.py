@@ -106,6 +106,36 @@ class PaperTrader:
         self.store.event("trade", p["strategy"], msg.replace("\n", " · "))
         alerts.send(msg)
 
+    # -- shadow trades ----------------------------------------------------------
+    # When a SAFETY RULE blocks a buy, record what WOULD have happened (no money involved),
+    # using the same entry costs, safety stop and exit signal. Kill switch / halted strategies
+    # don't create shadows: those are deliberate stops, not missed opportunities.
+    def _shadow_open(self, name):
+        with self.store.conn() as c:
+            return c.execute("SELECT id, entry_price, stop FROM shadow WHERE strategy=? AND exit_ts IS NULL",
+                             (name,)).fetchone()
+
+    def _shadow_start(self, s, price, atr_value, cfg, blocked_by):
+        if self._shadow_open(s["name"]):
+            return
+        fill = R.buy_fill(price, cfg["costs"])
+        _, stop = R.position_size(10_000, fill, atr_value, cfg["risk"])
+        with self.store.conn() as c:
+            c.execute("INSERT INTO shadow(strategy,symbol,entry_ts,entry_price,stop,blocked_by) VALUES(?,?,?,?,?,?)",
+                      (s["name"], s["symbol"], now_ms(), fill, stop, blocked_by))
+
+    def _shadow_close(self, name, price, reason, cfg):
+        sh = self._shadow_open(name)
+        if not sh:
+            return
+        fee = cfg["costs"]["fee_rate"]
+        exit_px = R.sell_fill(price, cfg["costs"])
+        ret = exit_px * (1 - fee) / (sh[1] * (1 + fee)) - 1
+        with self.store.conn() as c:
+            c.execute("UPDATE shadow SET exit_ts=?, exit_price=?, exit_reason=?, ret=? WHERE id=?",
+                      (now_ms(), exit_px, reason, ret, sh[0]))
+        self.store.event("info", name, f"👻 Shadow trade closed ({reason}): would have made {ret:+.2%}")
+
     # -- portfolio-wide risk ----------------------------------------------------
     def _book(self):
         return self.store.query("SELECT strategy, symbol, cash, qty, day_start_equity, halted FROM portfolio")
@@ -178,6 +208,11 @@ class PaperTrader:
         p["peak_equity"] = max(p["peak_equity"], equity)
         killed = self.store.control("kill_switch", "0") == "1"
 
+        # shadow safety stop
+        sh = self._shadow_open(s["name"])
+        if sh and price <= sh[2]:
+            self._shadow_close(s["name"], price, "safety stop", cfg)
+
         # 1) hard exits
         if p["qty"] > 0 and killed:
             self._sell(p, price, "KILL SWITCH", cfg)
@@ -198,6 +233,8 @@ class PaperTrader:
             with self.store.conn() as c:
                 c.execute("INSERT INTO signals(ts,strategy,symbol,signal,price,detail) VALUES(?,?,?,?,?,?)",
                           (last_ts, s["name"], sym, target, price, json.dumps({"atr": round(a, 6)})))
+            if target == 0:
+                self._shadow_close(s["name"], price, "exit signal", cfg)
             if p["qty"] > 0 and target == 0:
                 self._sell(p, price, "strategy exit signal", cfg)
             elif p["qty"] == 0 and target == 1:
@@ -208,8 +245,11 @@ class PaperTrader:
                     if self._blocked.get(s["name"]) != blocked:     # log once per reason, not every hour
                         self.store.event("risk", s["name"], f"{s['name']} wanted to buy {sym} but was blocked: {blocked}")
                     self._blocked[s["name"]] = blocked
+                    if not (killed or p["halted"]):
+                        self._shadow_start(s, price, a, cfg, blocked)
                 else:
                     self._blocked.pop(s["name"], None)
+                    self._shadow_close(s["name"], price, "real trade took over", cfg)
                     self._buy(p, price, a, cfg)
             elif target == 0:
                 self._blocked.pop(s["name"], None)

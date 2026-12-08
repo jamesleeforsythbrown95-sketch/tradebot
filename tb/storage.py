@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS metrics(
 CREATE TABLE IF NOT EXISTS news(
   id TEXT PRIMARY KEY, ts INTEGER, source TEXT, title TEXT, link TEXT,
   score INTEGER, tags TEXT, coins TEXT, alerted INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS shadow(
+  id INTEGER PRIMARY KEY, strategy TEXT, symbol TEXT, entry_ts INTEGER, entry_price REAL, stop REAL,
+  blocked_by TEXT, exit_ts INTEGER, exit_price REAL, exit_reason TEXT, ret REAL);
 CREATE TABLE IF NOT EXISTS funding(
   exchange TEXT, symbol TEXT, ts INTEGER, rate REAL, PRIMARY KEY(exchange, symbol, ts));
 """
