@@ -130,8 +130,9 @@ def equity(days: int = 30):
     if len(btc):
         b = btc.set_index("ts").close
         b = b.reindex(wide.index, method="nearest")
-        bt = (capital * (b / b.iloc[0] - 1)).round(2).tolist()
-    return {"t": [int(x) for x in wide.index], "pnl": pnl.round(2).tolist(), "btc": bt}
+        bt = (100 * (b / b.iloc[0] - 1)).round(3).tolist()
+    return {"t": [int(x) for x in wide.index], "pnl": pnl.round(2).tolist(),
+            "pct": (100 * pnl / capital).round(3).tolist(), "btc": bt}
 
 
 @app.get("/api/positions")

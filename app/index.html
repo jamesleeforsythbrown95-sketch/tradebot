@@ -90,7 +90,7 @@ input{width:100%;padding:15px;border-radius:14px;border:1px solid var(--line);ba
         <div class="big" id="pnl">–</div>
         <div class="row"><span id="pnlpct" class="pill">–</span><span class="muted small" id="today">–</span></div>
         <div id="eqchart" style="height:170px;margin-top:12px"></div>
-        <div class="small muted" style="margin-top:6px"><span class="g">━</span> your bots &nbsp; <span style="color:#8b97ad">┅</span> if you'd just held BTC</div>
+        <div class="small muted" style="margin-top:6px"><span class="g">━</span> your bots (% return) &nbsp; <span style="color:#8b97ad">┅</span> if you'd just held BTC</div>
       </div>
       <div class="grid">
         <div class="stat"><span class="muted small">Open trades</span><b id="s-open">–</b></div>
@@ -221,13 +221,13 @@ async function loadHome(){
     <div class="muted small">${esc(t.strategy)} · ${esc(t.reason)}</div></div><div class="muted small">${ago(t.ts)}</div></div>`).join(""):"<div class='muted'>No trades yet.</div>";
   const eq=await api("equity?days=30");drawEquity(eq)}
 
-function drawEquity(eq){const el=$("#eqchart");if(!eqChart){eqChart=LightweightCharts.createChart(el,{height:170,layout:{background:{color:"transparent"},textColor:"#8b97ad"},
+function drawEquity(eq){const el=$("#eqchart");if(!eqChart){eqChart=LightweightCharts.createChart(el,{height:170,localization:{priceFormatter:v=>(v>0?"+":"")+v.toFixed(Math.abs(v)<1?2:0)+"%"},layout:{background:{color:"transparent"},textColor:"#8b97ad"},
   grid:{vertLines:{visible:false},horzLines:{color:"#1b2231"}},rightPriceScale:{borderVisible:false},timeScale:{borderVisible:false,timeVisible:true},handleScroll:false,handleScale:false});
   eqChart._a=eqChart.addAreaSeries({lineWidth:3,priceLineVisible:false});eqChart._b=eqChart.addLineSeries({color:"#5b6579",lineWidth:1,lineStyle:2,priceLineVisible:false,lastValueVisible:false});
   new ResizeObserver(()=>eqChart.applyOptions({width:el.clientWidth})).observe(el)}
   const up=(eq.pnl.at(-1)||0)>=0,c=up?"#22c55e":"#ef4444";eqChart._a.applyOptions({lineColor:c,topColor:up?"rgba(34,197,94,.25)":"rgba(239,68,68,.25)",bottomColor:"rgba(0,0,0,0)"});
   const dedupe=a=>a.filter((x,i)=>i===0||x.time>a[i-1].time);
-  eqChart._a.setData(dedupe(eq.t.map((t,i)=>({time:Math.floor(t/1000),value:eq.pnl[i]}))));
+  eqChart._a.setData(dedupe(eq.t.map((t,i)=>({time:Math.floor(t/1000),value:eq.pct[i]}))));
   eqChart._b.setData(dedupe(eq.btc.length?eq.t.map((t,i)=>({time:Math.floor(t/1000),value:eq.btc[i]})):[]));eqChart.timeScale().fitContent()}
 
 async function loadMarkets(){data.m=await api("markets");renderMarkets()}
