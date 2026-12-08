@@ -59,6 +59,17 @@ paper:
     - {strategy: crash_rebound, symbols: [BTC/USDT, ETH/USDT, SOL/USDT], params: {drop: 0.15, bounce: 0.05, hold: 120}}
     - {strategy: fear_bounce,   symbols: [BTC/USDT],                     params: {max_fng: 20, exit_fng: 50, confirm: 24}}
 
+# US STOCKS (paper only, data from Alpaca; keys in .env). The market is open about
+# 3:30am-10am NZ time on weekdays, so stock trades happen overnight NZ time.
+stocks:
+  history_days: 3650         # ~10 years of daily history for the Lab
+  min_bars: 900              # need ~3.5 years of daily bars to be tested
+  spy_crash_guard: 0.03      # no new stock buys while SPY is down 3%+ today
+  costs: {fee_rate: 0.0001, slippage_bps: 3}   # commission-free; small regulatory fees + spread
+  symbols: [SPY, QQQ, IWM, DIA, TLT, GLD, SMH, XLK, XLF, XLE, XLV, XLI,
+            AAPL, MSFT, NVDA, AMZN, GOOGL, META, TSLA, AVGO, AMD, NFLX, ORCL, CRM, ADBE, INTC, QCOM, MU, PLTR,
+            JPM, BAC, V, MA, UNH, LLY, JNJ, XOM, CVX, COST, WMT, HD, PG, KO, PEP, DIS, NKE, BA, CAT, UBER, COIN]
+
 intel:
   smart_money: true          # Binance futures positioning (top traders vs crowd)
   smart_money_coins: 12      # how many of the biggest coins to track

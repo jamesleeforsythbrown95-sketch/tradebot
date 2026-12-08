@@ -10,7 +10,7 @@ add it to REGISTRY and PARAM_GRID; the Lab tests it on every coin automatically.
 import numpy as np
 import pandas as pd
 
-from .indicators import efficiency_ratio, sma, zscore
+from .indicators import efficiency_ratio, rsi, sma, zscore
 
 
 def _hold(entries: pd.Series, exits: pd.Series) -> pd.Series:
@@ -68,11 +68,20 @@ def fear_bounce(df, max_fng=20, exit_fng=50, confirm=24):
     return _hold(fearful & turning, exits)
 
 
+def rsi_dip(df, rsi_len=2, entry=10, exit_len=5, trend_len=200):
+    """Classic stock dip-buy (Larry Connors style): in a long-term uptrend (above the 200-day
+    average), buy when the very short-term RSI is deeply oversold; sell when price closes back
+    above its short `exit_len`-day average. Built for daily stock/ETF data."""
+    r = rsi(df["close"], rsi_len)
+    entries = (r < entry) & (df["close"] > sma(df["close"], trend_len))
+    return _hold(entries, df["close"] > sma(df["close"], exit_len))
+
+
 def rotation(df, lookback=168, top_k=5, trend_len=200):
     """Momentum rotation: own the strongest coins. Long while this coin ranks in the top `top_k`
     of all followed coins by `lookback`-hour return, is above its own trend, and BTC is in an
     uptrend. Exit when it drops out of the top 2x`top_k` or BTC turns down (-> cash)."""
-    rank, btc_up = df.get(f"rs_{lookback}"), df.get("btc_up")
+    rank, btc_up = df.get(f"rs_{lookback}"), df.get("mkt_up", df.get("btc_up"))
     if rank is None or rank.isna().all():
         return pd.Series(0, index=df.index)
     btc_ok = btc_up.fillna(0) > 0 if btc_up is not None else True
@@ -126,7 +135,7 @@ def crash_rebound(df, drop=0.15, bounce=0.05, hold=120):
 
 REGISTRY = {"breakout": breakout, "ma_cross": ma_cross, "mean_reversion": mean_reversion,
             "funding_reversion": funding_reversion, "fear_bounce": fear_bounce, "rotation": rotation,
-            "fear_fading": fear_fading, "crash_rebound": crash_rebound}
+            "fear_fading": fear_fading, "crash_rebound": crash_rebound, "rsi_dip": rsi_dip}
 
 # Search spaces (kept small on purpose: fewer combos = less luck-fitting).
 # "regime" is a filter applied on top of any strategy (see make_target).
@@ -143,9 +152,18 @@ PARAM_GRID = {
     "crash_rebound": {"drop": [0.10, 0.15, 0.20], "bounce": [0.03, 0.06], "hold": [72, 168]},
 }
 
+# Stock search spaces (DAILY bars: numbers are trading days)
+STOCK_PARAM_GRID = {
+    "ma_cross": {"fast": [20, 50], "slow": [100, 200], "regime": [None, "trending"]},
+    "breakout": {"lookback": [20, 55, 100], "vol_mult": [1.0, 1.5], "exit_lookback": [10, 20]},
+    "mean_reversion": {"lookback": [5, 10, 20], "entry_z": [1.5, 2.0, 2.5], "trend_len": [200]},
+    "rsi_dip": {"rsi_len": [2, 3], "entry": [5, 10, 15], "exit_len": [5, 10]},
+    "rotation": {"lookback": [63, 126, 252], "top_k": [5, 10]},
+}
+
 NICE_NAMES = {"breakout": "Breakout", "ma_cross": "Trend follow", "mean_reversion": "Dip buyer",
               "funding_reversion": "Crowd squeeze", "fear_bounce": "Fear bounce", "rotation": "Momentum rotation",
-              "fear_fading": "Fear fading", "crash_rebound": "Crash rebound"}
+              "fear_fading": "Fear fading", "crash_rebound": "Crash rebound", "rsi_dip": "RSI dip"}
 DESCRIPTIONS = {
     "breakout": "Buys when price breaks above its recent high with strong volume.",
     "ma_cross": "Rides trends: holds while the short-term average is above the long-term one.",
@@ -155,6 +173,7 @@ DESCRIPTIONS = {
     "rotation": "Holds only the strongest coins of the 30 while the market is rising; cash otherwise.",
     "fear_fading": "Waits for extreme fear to start fading (index climbing back up), then buys; sells when greed returns.",
     "crash_rebound": "After a 15%+ crash, buys the first strong recovery and holds for a few days with a tight stop.",
+    "rsi_dip": "Stocks: buys a sharp short-term dip while the long-term trend is up; sells on the first recovery.",
 }
 
 

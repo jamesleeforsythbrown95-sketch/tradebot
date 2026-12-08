@@ -15,13 +15,18 @@ STATUS = {0: "active", 1: "HALTED", 2: "retired"}
 
 def _auto(cfg):
     try:
-        return {s["name"]: s for s in json.load(open(os.path.join(cfg["reports_dir"], "paper_auto.json")))["strategies"]}
-    except (FileNotFoundError, json.JSONDecodeError, KeyError):
+        out = {}
+        for fname in ("paper_auto.json", "paper_auto_stocks.json"):
+            path = os.path.join(cfg["reports_dir"], fname)
+            if os.path.exists(path):
+                out.update({s["name"]: s for s in json.load(open(path))["strategies"]})
+        return out
+    except (json.JSONDecodeError, KeyError):
         return {}
 
 
 def _latest_lab(cfg):
-    files = sorted(glob.glob(f"{cfg['reports_dir']}/lab_*.json"))
+    files = sorted(glob.glob(f"{cfg['reports_dir']}/lab_2*.json"))
     if not files:
         return None, None
     try:
@@ -31,7 +36,8 @@ def _latest_lab(cfg):
 
 
 def _price(store, cfg, sym, fallback):
-    t = store.ticker(cfg["exchange"], sym)
+    from .stocks import exchange_for
+    t = store.ticker(exchange_for(cfg, sym), sym)
     return t[1] if t and t[1] else fallback
 
 
@@ -155,6 +161,24 @@ def claude_report(store: Store, cfg: dict, hours: int = 24) -> str:
         top = sorted(lab.get("results", []), key=lambda r: -r["out_of_sample"]["sharpe"])[:10]
         L.append("Top 10 tests by out-of-sample Sharpe:")
         for r in top:
+            o, h = r["out_of_sample"], r["holdout"]
+            failed = [k for k, v in r["verdict"]["checks"].items() if v not in (True, "True")]
+            L.append(f"  {r['symbol']} {r['strategy']}: OOS {o['total_return']:+.1%} sharpe {o['sharpe']} maxDD "
+                     f"{o['max_drawdown']:.1%} trades {o['trades']} vs hold {o.get('buy_hold_return', 0):+.1%} · "
+                     f"holdout {h['total_return']:+.1%} · {'PASS' if not failed else 'failed: ' + ', '.join(failed)}")
+
+    sfiles = sorted(glob.glob(f"{cfg['reports_dir']}/lab_stocks_*.json"))
+    L += ["", "== STOCK LAB (daily data, US stocks/ETFs) =="]
+    if not sfiles:
+        L.append("no stock Lab runs yet")
+    else:
+        sl = json.load(open(sfiles[-1]))
+        L.append(f"Run: {_t(os.path.getmtime(sfiles[-1]) * 1000)} NZT · tests: {len(sl.get('results', []))}")
+        for x in sl.get("strategy_summary", []):
+            L.append(f"- {x['name']}: passed {x['coins_passed']}/{x['coins_tested']} stocks · profitable on "
+                     f"{x['coins_profitable']} · beat holding on {x['coins_beat_hold']} · median Sharpe {x['median_sharpe']} "
+                     f"· median return {x['median_return']:+.1%}")
+        for r in sorted(sl.get("results", []), key=lambda r: -r["out_of_sample"]["sharpe"])[:8]:
             o, h = r["out_of_sample"], r["holdout"]
             failed = [k for k, v in r["verdict"]["checks"].items() if v not in (True, "True")]
             L.append(f"  {r['symbol']} {r['strategy']}: OOS {o['total_return']:+.1%} sharpe {o['sharpe']} maxDD "

@@ -88,9 +88,9 @@ def simulate(df: pd.DataFrame, target: pd.Series, cfg: dict, start=0, end=None, 
     return pd.Series(eq, index=df.index[start:end]), trades, halted
 
 
-def metrics(equity: pd.Series, trades: list, tf: str, bh: pd.Series | None = None) -> dict:
+def metrics(equity: pd.Series, trades: list, tf: str, bh: pd.Series | None = None, per_year=None) -> dict:
     rets = equity.pct_change().dropna()
-    per_year = 365 * 86_400_000 / TF_MS[tf]
+    per_year = per_year or 365 * 86_400_000 / TF_MS[tf]
     years = max(len(equity) / per_year, 1e-9)
     total = equity.iloc[-1] / equity.iloc[0] - 1
     dd = (equity / equity.cummax() - 1).min()
@@ -117,7 +117,7 @@ def _combos(grid):
 
 
 def walk_forward(df, strategy, cfg, tf="1h", train_bars=24 * 365, test_bars=24 * 90,
-                 holdout_frac=0.2, min_trades=8, grid=None):
+                 holdout_frac=0.2, min_trades=8, grid=None, per_year=None):
     combos = _combos(grid or PARAM_GRID[strategy])
     targets = {json.dumps(p, sort_keys=True): make_target(strategy, df, p) for p in combos}   # causal -> safe to precompute
 
@@ -130,14 +130,14 @@ def walk_forward(df, strategy, cfg, tf="1h", train_bars=24 * 365, test_bars=24 *
         best, best_score = None, -np.inf
         for key, t in targets.items():
             eq, tr, _ = simulate(df, t, cfg, tr0, tr1)
-            m = metrics(eq, tr, tf)
+            m = metrics(eq, tr, tf, per_year=per_year)
             score = m["sharpe"] if m["trades"] >= min_trades else -np.inf
             if score > best_score:
                 best, best_score = key, score
         if best is None:
             best = next(iter(targets))
         eq, tr, _ = simulate(df, targets[best], cfg, tr1, te1)
-        m = metrics(eq, tr, tf)
+        m = metrics(eq, tr, tf, per_year=per_year)
         windows.append({"train_start": str(df.index[tr0]), "test_start": str(df.index[tr1]),
                         "test_end": str(df.index[te1 - 1]), "params": json.loads(best),
                         "train_sharpe": round(best_score, 3) if math.isfinite(best_score) else None,
@@ -153,14 +153,14 @@ def walk_forward(df, strategy, cfg, tf="1h", train_bars=24 * 365, test_bars=24 *
     oos_ret = pd.concat(oos_parts)
     oos_eq = 10_000 * (1 + oos_ret).cumprod()
     bh = df["close"].loc[oos_eq.index]
-    oos = metrics(oos_eq, oos_trades, tf, bh)
+    oos = metrics(oos_eq, oos_trades, tf, bh, per_year=per_year)
     oos["pct_windows_profitable"] = round(np.mean([w["test_return"] > 0 for w in windows]), 3)
     oos["param_stability"] = round(max(chosen.count(k) for k in set(chosen)) / len(chosen), 3)
 
     # Holdout: most recently selected params, evaluated ONCE on never-seen data
     final_params = chosen[-1]
     h_eq, h_tr, h_halt = simulate(df, targets[final_params], cfg, holdout_start, n)
-    hold = metrics(h_eq, h_tr, tf, df["close"].iloc[holdout_start:])
+    hold = metrics(h_eq, h_tr, tf, df["close"].iloc[holdout_start:], per_year=per_year)
     hold["halted"] = h_halt
 
     verdict = grade(oos, hold)
@@ -186,17 +186,25 @@ def grade(oos: dict, hold: dict) -> dict:
     return {"promote_to_paper": all(checks.values()), "checks": checks}
 
 
-def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None):
-    """Test every strategy on every coin, rank them, and pick paper-trading candidates."""
+def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, market="crypto"):
+    """Test every strategy on every coin (or stock), rank them, and pick paper-trading candidates."""
+    stocks = market == "stocks"
+    if stocks:
+        from .stocks import load_stock, symbols as stock_symbols
+        from .strategies import STOCK_PARAM_GRID
+        tf = "1d"
+        symbols = symbols or stock_symbols(cfg)
+        strategies = strategies or list(STOCK_PARAM_GRID)
     symbols = symbols or active_symbols(store, cfg)
     results, skipped = [], []
     for k, sym in enumerate(symbols):
-        df = load_features(store, cfg, sym, tf)
-        if len(df) < cfg.get("lab", {}).get("min_bars", 12000):
+        df = load_stock(store, cfg, sym) if stocks else load_features(store, cfg, sym, tf)
+        min_bars = cfg.get("stocks", {}).get("min_bars", 900) if stocks else cfg.get("lab", {}).get("min_bars", 12000)
+        if len(df) < min_bars:
             skipped.append(sym)
             continue
-        ccfg = cfg_for(cfg, store, sym)
-        for strat in strategies or list(REGISTRY):
+        ccfg = stock_cfg(cfg) if stocks else cfg_for(cfg, store, sym)
+        for strat in strategies or list(PARAM_GRID):
             if strat == "funding_reversion" and df["funding"].notna().mean() < 0.5:
                 continue
             if strat in ("fear_bounce", "fear_fading") and df["fng"].notna().mean() < 0.5:
@@ -206,7 +214,8 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None):
             if progress:
                 progress(msg)
             try:
-                r = walk_forward(df, strat, ccfg, tf)
+                r = (walk_forward(df, strat, ccfg, tf, train_bars=504, test_bars=63, per_year=252,
+                                  grid=STOCK_PARAM_GRID[strat]) if stocks else walk_forward(df, strat, ccfg, tf))
             except Exception as e:
                 store.event("warn", "lab", f"{sym} {strat}: {e}"[:300])
                 continue
@@ -221,20 +230,26 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None):
     summary = summarize(results)
     deploy = choose_paper(results, cfg)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    path = f"{cfg['reports_dir']}/lab_{stamp}.json"
+    path = f"{cfg['reports_dir']}/lab_{'stocks_' if stocks else ''}{stamp}.json"
     with open(path, "w") as f:
         json.dump({"created": stamp, "config_costs": cfg["costs"], "config_risk": cfg["risk"],
                    "skipped_not_enough_history": skipped, "strategy_summary": summary,
-                   "paper_deployment": deploy, "strategies_tested": list(strategies or REGISTRY), "symbols_attempted": list(symbols),
+                   "paper_deployment": deploy, "strategies_tested": list(strategies or PARAM_GRID), "symbols_attempted": list(symbols),
                    "results": results}, f, indent=1, default=str)
-    auto = f"{cfg['reports_dir']}/paper_auto.json"
+    auto = f"{cfg['reports_dir']}/paper_auto{'_stocks' if stocks else ''}.json"
     with open(auto + ".tmp", "w") as f:
         json.dump({"created": stamp, "source": os.path.basename(path), "strategies": deploy}, f, indent=1)
     os.replace(auto + ".tmp", auto)
     n_pass = sum(r["verdict"]["promote_to_paper"] for r in results)
-    store.event("info", "lab", f"Lab finished: {len(results)} tests on {len(symbols) - len(skipped)} coins, "
+    store.event("info", "lab", f"{'Stock' if stocks else 'Crypto'} Lab finished: {len(results)} tests on {len(symbols) - len(skipped)} coins, "
                                f"{n_pass} passed. {len(deploy)} sent to paper trading.")
     return path, results
+
+
+def stock_cfg(cfg):
+    c = dict(cfg)
+    c["costs"] = {**cfg["costs"], **cfg.get("stocks", {}).get("costs", {})}
+    return c
 
 
 def load_blocklist(cfg):

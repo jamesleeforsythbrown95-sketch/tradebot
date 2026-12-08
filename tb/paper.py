@@ -17,10 +17,18 @@ from .report import maybe_send_daily
 from .storage import Store, now_ms
 from .strategies import NICE_NAMES, make_target
 from .features import load as load_features
-from .universe import cfg_for
+from .universe import cfg_for as _crypto_cfg_for
+from . import stocks as stocks_mod
 
 HISTORY_BARS = 600
 ACTIVE, HALTED, RETIRED = 0, 1, 2
+
+
+def cfg_for(cfg, store, sym):
+    if stocks_mod.is_stock(sym):
+        from .backtest import stock_cfg
+        return stock_cfg(cfg)
+    return _crypto_cfg_for(cfg, store, sym)
 
 
 def _px(x):
@@ -35,23 +43,30 @@ def _utc_day(ms):
 class PaperTrader:
     def __init__(self, store: Store, cfg: dict):
         self.store, self.cfg = store, cfg
-        self._auto_mtime, self._auto = None, []
+        self._auto_cache = {}
         self._blocked = {}
 
     # -- which strategies are live ------------------------------------------
-    def strategies(self):
-        path = os.path.join(self.cfg["reports_dir"], "paper_auto.json")
+    def _load_auto(self, fname, label):
+        path = os.path.join(self.cfg["reports_dir"], fname)
         try:
             m = os.path.getmtime(path)
-            if m != self._auto_mtime:
-                self._auto = json.load(open(path)).get("strategies", [])
-                self._auto_mtime = m
-                self.store.event("info", "paper", f"Loaded {len(self._auto)} strategies chosen by the Lab")
+            cached = self._auto_cache.get(fname)
+            if not cached or cached[0] != m:
+                strats = json.load(open(path)).get("strategies", [])
+                self._auto_cache[fname] = (m, strats)
+                self.store.event("info", "paper", f"Loaded {len(strats)} {label} strategies chosen by the Lab")
+            return self._auto_cache[fname][1]
         except FileNotFoundError:
-            self._auto = []
+            return []
+
+    def strategies(self):
+        all_auto = self._load_auto("paper_auto.json", "crypto")
+        if stocks_mod.enabled():
+            all_auto = all_auto + self._load_auto("paper_auto_stocks.json", "stock")
         from .backtest import load_blocklist
         blocked = load_blocklist(self.cfg)
-        auto = [s for s in self._auto if s["name"] not in blocked]
+        auto = [s for s in all_auto if s["name"] not in blocked]
         pinned = [{**s, "status": "pinned"} for s in self.cfg["paper"].get("strategies") or []]
         # experimental lane: trade live with PAPER money to learn, even without passing the Lab
         for e in self.cfg["paper"].get("experimental") or []:
@@ -63,6 +78,9 @@ class PaperTrader:
             if s["name"] not in seen:
                 seen.add(s["name"]); out.append(s)
         return out
+
+    def market_is_open(self):
+        return stocks_mod.market_open()
 
     # -- state ----------------------------------------------------------------
     def _ensure(self, s):
@@ -90,7 +108,7 @@ class PaperTrader:
                       [p[k] for k in cols] + [p["strategy"]])
 
     def _price(self, sym, fallback):
-        tick = self.store.ticker(self.cfg["exchange"], sym)
+        tick = self.store.ticker(stocks_mod.exchange_for(self.cfg, sym), sym)
         return tick[1] if tick and tick[1] and 0 <= now_ms() - tick[0] < 120_000 else fallback
 
     def _fill(self, p, side, qty, price, fee, reason):
@@ -142,6 +160,8 @@ class PaperTrader:
 
     def _portfolio_veto(self, name, sym, now):
         risk, book = self.cfg["risk"], self._book()
+        stock = stocks_mod.is_stock(sym)
+        book = book[book.symbol.map(stocks_mod.is_stock) == stock]      # limits apply per market
         open_ = book[(book.qty > 0) & (book.strategy != name)]   # exclude self (state not saved yet)
         if len(open_) >= risk.get("max_open_positions", 99):
             return f"portfolio already has {len(open_)} open trades (max {risk['max_open_positions']})"
@@ -154,6 +174,13 @@ class PaperTrader:
             start = live.day_start_equity.sum()
             if start > 0 and eq < start * (1 - risk.get("portfolio_daily_loss_limit", 1)):
                 return "whole portfolio hit its daily loss limit"
+        if stock:
+            g = self.cfg.get("stocks", {}).get("spy_crash_guard")
+            spy = self.store.candles(stocks_mod.EXCHANGE, "SPY", "1d", limit=3)
+            px = self._price("SPY", 0)
+            if g and len(spy) >= 2 and px and px < spy.close.iloc[-2] * (1 - g):
+                return f"S&P 500 crash guard: SPY down {1 - px / spy.close.iloc[-2]:.1%} today"
+            return None
         guard = risk.get("btc_crash_guard")
         if guard:
             btc = self.store.candles(self.cfg["exchange"], "BTC/USDT", "1h", limit=25)
@@ -186,20 +213,32 @@ class PaperTrader:
         now = now or now_ms()
         self._ensure(s)
         p = self._load(s["name"])
-        ex, sym, tf = self.cfg["exchange"], s["symbol"], s.get("timeframe", "1h")
+        sym, tf = s["symbol"], s.get("timeframe", "1h")
+        ex, stock = stocks_mod.exchange_for(self.cfg, sym), stocks_mod.is_stock(sym)
         cfg = cfg_for(self.cfg, self.store, sym)
-        df = load_features(self.store, self.cfg, sym, tf, limit=HISTORY_BARS + 1)
+        df = (stocks_mod.load_stock(self.store, self.cfg, sym, limit=HISTORY_BARS + 1) if stock
+              else load_features(self.store, self.cfg, sym, tf, limit=HISTORY_BARS + 1))
+        if df.empty:
+            return
         df = df[df["ts"] + TF_MS[tf] <= now]                       # closed bars only
         if len(df) < 50:
             return
         # SAFETY: never trade on out-of-date prices (e.g. while history is still downloading).
         # Candles stale -> no new signals. No fresh live price either -> do nothing at all.
-        candles_stale = now - (int(df["ts"].iloc[-1]) + TF_MS[tf]) > 2 * TF_MS[tf]
+        # (Daily stock candles: allow for weekends and holidays.)
+        stale_after = 5 * TF_MS[tf] if tf == "1d" else 2 * TF_MS[tf]
+        candles_stale = now - (int(df["ts"].iloc[-1]) + TF_MS[tf]) > stale_after
         tick = self.store.ticker(ex, sym)
-        tick_fresh = bool(tick and tick[1] and 0 <= now - tick[0] < 120_000)
+        tick_fresh = bool(tick and tick[1] and 0 <= now - tick[0] < (300_000 if stock else 120_000))
         if candles_stale and not tick_fresh:
             return
         price = tick[1] if tick_fresh else float(df["close"].iloc[-1])
+        # Stocks only trade while the US market is open; otherwise just keep the balance up to date
+        if stock and not self.market_is_open():
+            with self.store.conn() as c:
+                c.execute("INSERT OR REPLACE INTO equity VALUES(?,?,?)",
+                          (now // 60_000 * 60_000, s["name"], p["cash"] + p["qty"] * price))
+            return
 
         equity = p["cash"] + p["qty"] * price
         day = _utc_day(now)
@@ -265,8 +304,11 @@ class PaperTrader:
         book = self.store.query("SELECT strategy FROM portfolio WHERE halted != ?", (RETIRED,))
         for name in set(book.strategy) - set(live_names):
             p = self._load(name)
+            if p["qty"] > 0 and stocks_mod.is_stock(p["symbol"]) and not self.market_is_open():
+                continue                      # sell when the stock market reopens
             if p["qty"] > 0:
-                df = self.store.candles(self.cfg["exchange"], p["symbol"], "1h", limit=2)
+                stock = stocks_mod.is_stock(p["symbol"])
+                df = self.store.candles(stocks_mod.exchange_for(self.cfg, p["symbol"]), p["symbol"], "1d" if stock else "1h", limit=2)
                 px = self._price(p["symbol"], float(df.close.iloc[-1]) if len(df) else p["entry_price"])
                 self._sell(p, px, "retired by the Strategy Lab", cfg_for(self.cfg, self.store, p["symbol"]))
             p["halted"] = RETIRED

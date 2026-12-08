@@ -27,3 +27,10 @@ def efficiency_ratio(s: pd.Series, n: int = 48) -> pd.Series:
     change = (s - s.shift(n)).abs()
     path = s.diff().abs().rolling(n, min_periods=n).sum()
     return change / path.replace(0, np.nan)
+
+
+def rsi(s: pd.Series, n: int = 14) -> pd.Series:
+    d = s.diff()
+    up = d.clip(lower=0).ewm(alpha=1 / n, adjust=False, min_periods=n).mean()
+    dn = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False, min_periods=n).mean()
+    return 100 - 100 / (1 + up / dn.replace(0, np.nan))

@@ -13,6 +13,7 @@ import os
 
 import pandas as pd
 
+from .stocks import exchange_for
 from .storage import Store
 from .strategies import NICE_NAMES
 
@@ -29,11 +30,12 @@ def grade(ret, dd, trades):
 
 def _meta(cfg):
     meta = {}
-    try:
-        for s in json.load(open(os.path.join(cfg["reports_dir"], "paper_auto.json")))["strategies"]:
-            meta[s["name"]] = s
-    except (FileNotFoundError, json.JSONDecodeError, KeyError):
-        pass
+    for fname in ("paper_auto.json", "paper_auto_stocks.json"):
+        try:
+            for s in json.load(open(os.path.join(cfg["reports_dir"], fname)))["strategies"]:
+                meta[s["name"]] = s
+        except (FileNotFoundError, json.JSONDecodeError, KeyError):
+            pass
     for e in cfg["paper"].get("experimental") or []:
         for sym in e["symbols"]:
             meta[f"exp_{e['strategy']}_{sym.split('/')[0]}".lower()] = {"strategy": e["strategy"], "status": "experimental"}
@@ -50,7 +52,7 @@ def scoreboard(store: Store, cfg, include_retired=False) -> pd.DataFrame:
     for p in pf.itertuples():
         if p.halted == 2 and not include_retired:
             continue
-        t = store.ticker(cfg["exchange"], p.symbol)
+        t = store.ticker(exchange_for(cfg, p.symbol), p.symbol)
         px = t[1] if t and t[1] else (p.entry_price or 0)
         eq = p.cash + p.qty * px
         ret = eq / start - 1
@@ -62,7 +64,8 @@ def scoreboard(store: Store, cfg, include_retired=False) -> pd.DataFrame:
         m = meta.get(p.strategy, {})
         key = m.get("strategy") or p.strategy.rsplit("_", 1)[0]
         rows.append({
-            "Strategy": NICE_NAMES.get(key, key), "Coin": p.symbol.split("/")[0], "Lane": m.get("status", "manual"),
+            "Strategy": NICE_NAMES.get(key, key), "Coin": p.symbol.split("/")[0],
+            "Market": "Stocks" if "/" not in p.symbol else "Crypto", "Lane": m.get("status", "manual"),
             "Status": STATUS.get(p.halted, "?") + (" · holding" if p.qty > 0 else ""),
             "P&L $": eq - start, "P&L %": ret, "Trades": len(trade_rets),
             "Win rate": (sum(r > 0 for r in trade_rets) / len(trade_rets)) if trade_rets else None,

@@ -79,7 +79,8 @@ def badge(text, kind):
 
 
 def last_price(sym):
-    t = store.ticker(EX, sym)
+    from tb.stocks import exchange_for
+    t = store.ticker(exchange_for(cfg, sym), sym)
     return t[1] if t and t[1] else None
 
 
@@ -87,7 +88,11 @@ def last_price(sym):
 def auto_meta():
     try:
         d = json.load(open(os.path.join(cfg["reports_dir"], "paper_auto.json")))
-        return {s["name"]: s for s in d.get("strategies", [])}, d.get("created")
+        out = {s["name"]: s for s in d.get("strategies", [])}
+        sp = os.path.join(cfg["reports_dir"], "paper_auto_stocks.json")
+        if os.path.exists(sp):
+            out.update({s["name"]: s for s in json.load(open(sp)).get("strategies", [])})
+        return out, d.get("created")
     except (FileNotFoundError, json.JSONDecodeError):
         return {}, None
 
@@ -140,8 +145,8 @@ with top_r:
             store.event("risk", "dashboard", "Kill switch ACTIVATED")
             st.rerun()
 
-t_home, t_intel, t_coins, t_strats, t_lab, t_log, t_help = st.tabs(
-    ["🏠 Home", "🧠 Intel", "🪙 Coins", "🤖 Strategies", "🧪 Lab", "📜 Activity", "📋 Report & Help"])
+t_home, t_intel, t_coins, t_stocks, t_strats, t_lab, t_log, t_help = st.tabs(
+    ["🏠 Home", "🧠 Intel", "🪙 Crypto", "📈 Stocks", "🤖 Strategies", "🧪 Lab", "📜 Activity", "📋 Report & Help"])
 
 
 # =========================== HOME ===========================
@@ -299,7 +304,7 @@ def intel():
 # =========================== COINS ===========================
 @st.cache_data(ttl=600)
 def lab_best_by_coin():
-    files = sorted(glob.glob(f"{cfg['reports_dir']}/lab_*.json"))
+    files = sorted(glob.glob(f"{cfg['reports_dir']}/lab_2*.json"))
     if not files:
         return {}
     best = {}
@@ -350,6 +355,68 @@ def coins():
                           title=f"{sym.split('/')[0]}: last {'24 hours (1-min candles)' if detailed else '7 days (hourly candles)'}",
                           legend=dict(orientation="h", y=-0.12))
         st.plotly_chart(fig, width="stretch")
+
+
+# =========================== STOCKS ===========================
+@st.cache_data(ttl=600)
+def stock_lab_best():
+    files = sorted(glob.glob(f"{cfg['reports_dir']}/lab_stocks_*.json"))
+    best = {}
+    if files:
+        for r in json.load(open(files[-1])).get("results", []):
+            b = best.get(r["symbol"])
+            if not b or r["out_of_sample"]["sharpe"] > b["out_of_sample"]["sharpe"]:
+                best[r["symbol"]] = r
+    return best
+
+
+@st.fragment(run_every="60s")
+def stocks_tab():
+    from tb import stocks
+    if not stocks.enabled():
+        st.info("Stocks are switched off: add your Alpaca paper keys to the server's .env file.")
+        return
+    clk = stocks.market_clock()
+    if clk.get("is_open"):
+        st.markdown(badge("● US market OPEN", "green"), unsafe_allow_html=True)
+    else:
+        nxt = clk.get("next_open")
+        when = pd.Timestamp(nxt).tz_convert("Pacific/Auckland").strftime("%a %d %b, %-I:%M%p NZT") if nxt else "—"
+        st.markdown(f"{badge('US market closed', 'grey')} <span class='muted'>opens {when}</span>", unsafe_allow_html=True)
+    st.caption("Paper trading only. Stock trades happen while the US market is open (about 3:30am–10am NZ time on weekdays).")
+    best = stock_lab_best()
+    rows = []
+    for sym in stocks.symbols(cfg):
+        c = store.candles(stocks.EXCHANGE, sym, "1d", limit=23)
+        if c.empty:
+            continue
+        px = last_price(sym) or c.close.iloc[-1]
+        rows.append({"Ticker": sym, "Price": px,
+                     "Today": px / c.close.iloc[-2] - 1 if len(c) >= 2 else None,
+                     "1 month": px / c.close.iloc[0] - 1 if len(c) >= 22 else None,
+                     "Best strategy": NICE_NAMES.get(best[sym]["strategy"], "") if sym in best else "—",
+                     "Lab verdict": ("✅ Passed" if best[sym]["verdict"]["promote_to_paper"] in (True, "True") else "❌ Not yet")
+                     if sym in best else "Not tested yet"})
+    if not rows:
+        st.caption("Downloading stock history… (first time takes a few minutes)")
+        return
+    t = pd.DataFrame(rows)
+    st.dataframe(t.style.format({"Price": "${:,.2f}", "Today": "{:+.2%}", "1 month": "{:+.1%}"}, na_rep="—")
+                 .map(lambda v: f"color: {GREEN}" if isinstance(v, float) and v > 0 else
+                      f"color: {RED}" if isinstance(v, float) and v < 0 else "", subset=["Today", "1 month"]),
+                 width="stretch", hide_index=True, height=min(38 * len(t) + 40, 600))
+    sym = st.selectbox("Chart a stock", [r["Ticker"] for r in rows], key="stock_chart")
+    df = store.candles(stocks.EXCHANGE, sym, "1d", limit=130)
+    fig = go.Figure(go.Candlestick(x=df.index, open=df.open, high=df.high, low=df.low, close=df.close, name=sym))
+    fills = store.query("SELECT ts, side, price FROM fills WHERE symbol=?", (sym,))
+    for side, color, mk in (("buy", GREEN, "triangle-up"), ("sell", RED, "triangle-down")):
+        f = fills[fills.side == side]
+        if len(f):
+            fig.add_trace(go.Scatter(x=pd.to_datetime(f.ts, unit="ms", utc=True), y=f.price, mode="markers",
+                                     name=side.title(), marker=dict(color=color, size=12, symbol=mk)))
+    fig.update_layout(height=360, margin=dict(l=0, r=0, t=30, b=0), xaxis_rangeslider_visible=False,
+                      title=f"{sym}: last 6 months (daily)", legend=dict(orientation="h", y=-0.12))
+    st.plotly_chart(fig, width="stretch")
 
 
 # =========================== STRATEGIES ===========================
@@ -444,7 +511,8 @@ def lab():
     if not files:
         st.info("No Lab results yet. The first run starts automatically once price history has downloaded.")
         return
-    f = st.selectbox("Report", files, format_func=lambda p: os.path.basename(p)[4:19].replace("_", " "))
+    f = st.selectbox("Report", files, format_func=lambda p: ("📈 Stocks · " if "stocks" in p else "🪙 Crypto · ")
+                     + os.path.basename(p).replace("lab_stocks_", "").replace("lab_", "")[:15].replace("_", " "))
     rep = json.load(open(f))
     summ = rep.get("strategy_summary")
     if summ:
@@ -550,6 +618,8 @@ with t_intel:
     intel()
 with t_coins:
     coins()
+with t_stocks:
+    stocks_tab()
 with t_strats:
     strategies()
 with t_lab:

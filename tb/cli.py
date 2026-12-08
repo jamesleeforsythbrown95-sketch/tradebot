@@ -8,6 +8,8 @@
   python -m tb.cli intel             run the intel team: mood, smart money, news, auditor, analyst (forever)
   python -m tb.cli audit             run the Performance Auditor once
   python -m tb.cli analyst           ask the Claude Research Analyst for a review now
+  python -m tb.cli stocks-record     run the US stock recorder (forever; needs Alpaca keys)
+  python -m tb.cli stock-lab         run the Strategy Lab on stocks once
   python -m tb.cli paper             run the live paper trader (forever)
   python -m tb.cli demo-data         fill the DB with synthetic prices (offline testing only)
 """
@@ -54,6 +56,24 @@ def demo_data(store, cfg, days=1095, seed=7, n_coins=6):
     store.event("warn", "demo", "Database filled with SYNTHETIC demo data")
 
 
+def demo_stocks(store, cfg, years=10, seed=3):
+    """Synthetic daily stock prices for offline testing only."""
+    from .stocks import EXCHANGE, symbols
+    rng = np.random.default_rng(seed)
+    n = years * 252
+    day = 86_400_000
+    t0 = (now_ms() // day) * day - (n + n // 2) * day
+    ts = [t0 + int(i * 7 / 5) * day for i in range(n)]
+    for sym in symbols(cfg):
+        r = rng.normal(0.0004, 0.015, n)
+        close = 100 * np.exp(np.cumsum(r))
+        open_ = np.r_[100, close[:-1]] * (1 + rng.normal(0, 0.004, n))
+        hi, lo = np.maximum(open_, close) * 1.006, np.minimum(open_, close) * 0.994
+        store.upsert_candles(EXCHANGE, sym, "1d", [(ts[i], open_[i], hi[i], lo[i], close[i], 1e6) for i in range(n)])
+        store.set_ticker(EXCHANGE, sym, float(close[-1]))
+    print(f"[demo] {len(symbols(cfg))} synthetic stocks")
+
+
 def lab_service(store, cfg):
     """Reruns the Lab every `lab.every_days`, or immediately when the dashboard's
     'Run Lab now' button is pressed. Runs at low CPU priority so live trading isn't slowed."""
@@ -67,7 +87,7 @@ def lab_service(store, cfg):
     store.set_control("lab_status", "idle")
     while True:
         try:
-            reports = sorted(glob.glob(f"{cfg['reports_dir']}/lab_*.json"))
+            reports = sorted(glob.glob(f"{cfg['reports_dir']}/lab_2*.json"))
             age_days = (time.time() - os.path.getmtime(reports[-1])) / 86400 if reports else 1e9
             if reports and "strategy_summary" not in open(reports[-1]).read(2_000_000):
                 age_days = 1e9          # old single-coin report -> run the multi-coin Lab now
@@ -84,8 +104,8 @@ def lab_service(store, cfg):
                     last = json.load(open(reports[-1]))
                     covered = ({r["symbol"] for r in last.get("results", [])} | set(last.get("skipped_not_enough_history", []))
                                | set(last.get("symbols_attempted", [])))
-                    from .strategies import REGISTRY
-                    gap = not set(syms) <= covered or not set(REGISTRY) <= set(last.get("strategies_tested", []))
+                    from .strategies import PARAM_GRID
+                    gap = not set(syms) <= covered or not set(PARAM_GRID) <= set(last.get("strategies_tested", []))
                     if gap and time.time() - os.path.getmtime(reports[-1]) > 6 * 3600:   # at most every 6h
                         age_days = 1e9
                 except (json.JSONDecodeError, OSError):
@@ -96,13 +116,33 @@ def lab_service(store, cfg):
                 store.event("info", "lab", "Strategy Lab run started" + (" (requested from dashboard)" if requested else " (weekly)"))
                 run_lab(store, cfg, progress=lambda m: store.set_control("lab_status", "running: " + m.replace("[lab] ", "")))
                 store.set_control("lab_status", "idle")
+                if requested:
+                    store.set_control("stock_lab_request", "1")     # "Run Lab now" also reruns stocks
                 if cfg.get("analyst", {}).get("enabled", True) and not requested:
                     store.set_control("analyst_request", "1")      # weekly review right after the weekly Lab
+            maybe_stock_lab(store, cfg, run_lab)
         except Exception as e:
             store.event("error", "lab", f"{type(e).__name__}: {e}"[:500])
             store.set_control("lab_status", "idle")
         store.heartbeat("lab")
         time.sleep(60)
+
+
+def maybe_stock_lab(store, cfg, run_lab):
+    """Stock Lab: first run once ~3 years of daily history is in, then weekly (or on request)."""
+    from . import stocks
+    if not stocks.enabled() or not stocks.symbols(cfg):
+        return
+    reports = sorted(glob.glob(f"{cfg['reports_dir']}/lab_stocks_*.json"))
+    age_days = (time.time() - os.path.getmtime(reports[-1])) / 86400 if reports else 1e9
+    requested = store.control("stock_lab_request", "0") == "1"
+    spy = store.query("SELECT COUNT(*) n FROM candles WHERE exchange='alpaca' AND symbol='SPY' AND timeframe='1d'").n[0]
+    if (requested or age_days >= cfg["lab"]["every_days"]) and spy >= 750:
+        store.set_control("stock_lab_request", "0")
+        store.event("info", "lab", "Stock Lab run started")
+        run_lab(store, cfg, market="stocks",
+                progress=lambda m: store.set_control("lab_status", "running (stocks): " + m.replace("[lab] ", "")))
+        store.set_control("lab_status", "idle")
 
 
 def intel_service(store, cfg):
@@ -159,7 +199,8 @@ def intel_service(store, cfg):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["universe", "backfill", "record", "lab", "lab-service", "intel", "audit", "analyst", "paper", "demo-data"])
+    ap.add_argument("cmd", choices=["universe", "backfill", "record", "stocks-record", "lab", "stock-lab", "lab-service", "intel", "audit",
+                                    "analyst", "paper", "demo-data", "demo-stocks"])
     ap.add_argument("--config")
     ap.add_argument("--symbols", nargs="*")
     ap.add_argument("--strategies", nargs="*")
@@ -182,6 +223,14 @@ def main():
         from .backtest import run_lab
         path, _ = run_lab(store, cfg, a.symbols, a.strategies)
         print(f"Report saved: {path}")
+    elif a.cmd == "stocks-record":
+        from .stocks import record_stocks_forever
+        record_stocks_forever(store, cfg)
+    elif a.cmd == "stock-lab":
+        from .backtest import run_lab
+        print(run_lab(store, cfg, a.symbols, a.strategies, market="stocks")[0])
+    elif a.cmd == "demo-stocks":
+        demo_stocks(store, cfg)
     elif a.cmd == "lab-service":
         lab_service(store, cfg)
     elif a.cmd == "intel":

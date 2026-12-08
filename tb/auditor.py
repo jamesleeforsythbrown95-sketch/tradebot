@@ -18,8 +18,13 @@ DAY = 86_400_000
 
 def _auto(cfg):
     try:
-        return {s["name"]: s for s in json.load(open(os.path.join(cfg["reports_dir"], "paper_auto.json")))["strategies"]}
-    except (FileNotFoundError, json.JSONDecodeError, KeyError):
+        out = {}
+        for fname in ("paper_auto.json", "paper_auto_stocks.json"):
+            path = os.path.join(cfg["reports_dir"], fname)
+            if os.path.exists(path):
+                out.update({s["name"]: s for s in json.load(open(path))["strategies"]})
+        return out
+    except (json.JSONDecodeError, KeyError):
         return {}
 
 
