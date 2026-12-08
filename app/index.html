@@ -86,11 +86,20 @@ input{width:100%;padding:15px;border-radius:14px;border:1px solid var(--line);ba
     <section class="tab on" id="t-home">
       <div id="banner"></div>
       <div class="card">
-        <div class="muted">Total profit / loss</div>
+        <div class="muted">Total profit / loss · active strategies</div>
         <div class="big" id="pnl">–</div>
         <div class="row"><span id="pnlpct" class="pill">–</span><span class="muted small" id="today">–</span></div>
-        <div id="eqchart" style="height:170px;margin-top:12px"></div>
-        <div class="small muted" style="margin-top:6px"><span class="g">━</span> your bots (% return) &nbsp; <span style="color:#8b97ad">┅</span> if you'd just held BTC</div>
+        <div class="small muted" id="retired" style="margin-top:6px"></div>
+      </div>
+      <div class="card">
+        <div class="row"><b>📈 Your bots</b><span class="muted small">profit / loss in $</span></div>
+        <div id="eqchart" style="height:190px;margin-top:8px"></div>
+        <div class="small muted" style="margin-top:6px"><span style="color:#e8edf5">━</span> total &nbsp; <span style="color:#f59e0b">━</span> crypto &nbsp; <span style="color:#60a5fa">━</span> stocks</div>
+      </div>
+      <div class="card">
+        <div class="row"><b>⚖️ Bots vs just holding</b><span class="muted small">% return</span></div>
+        <div id="cmpchart" style="height:170px;margin-top:8px"></div>
+        <div class="small muted" style="margin-top:6px"><span class="g">━</span> your bots &nbsp; <span style="color:#f59e0b">┅</span> holding Bitcoin &nbsp; <span style="color:#60a5fa">┅</span> holding the S&amp;P 500</div>
       </div>
       <div class="grid">
         <div class="stat"><span class="muted small">Open trades</span><b id="s-open">–</b></div>
@@ -206,6 +215,8 @@ async function loadHome(){
   $("#pnl").textContent=money(s.pnl);$("#pnl").className="big "+cls(s.pnl);
   $("#pnlpct").textContent=pct(s.pnl_pct)+" of $"+Math.round(s.capital).toLocaleString()+" paper";$("#pnlpct").className="pill "+cls(s.pnl_pct);
   $("#today").innerHTML="Today <b class='"+cls(s.today)+"'>"+money(s.today)+"</b>";
+  $("#retired").innerHTML="🪙 Crypto <b class='"+cls(s.by_market.crypto)+"'>"+money(s.by_market.crypto)+"</b> · 📈 Stocks <b class='"+cls(s.by_market.stocks)+"'>"+money(s.by_market.stocks)+"</b>"
+    +(Math.abs(s.pnl_retired)>0.5?"<br>Retired experiments (not counted): <span class='"+cls(s.pnl_retired)+"'>"+money(s.pnl_retired)+"</span>":"");
   $("#s-open").textContent=(s.open.crypto+s.open.stocks)+"  ("+s.open.crypto+"🪙 "+s.open.stocks+"📈)";
   $("#s-run").textContent=s.running;
   const m=s.mood||{};$("#s-mood").innerHTML=m.fng==null?"–":"<span class='"+(m.fng<=24?"r":m.fng<=44?"a":"g")+"'>"+m.fng+"</span> <span class='small muted'>"+m.label+"</span>";
@@ -221,14 +232,24 @@ async function loadHome(){
     <div class="muted small">${esc(t.strategy)} · ${esc(t.reason)}</div></div><div class="muted small">${ago(t.ts)}</div></div>`).join(""):"<div class='muted'>No trades yet.</div>";
   const eq=await api("equity?days=30");drawEquity(eq)}
 
-function drawEquity(eq){const el=$("#eqchart");if(!eqChart){eqChart=LightweightCharts.createChart(el,{height:170,localization:{priceFormatter:v=>(v>0?"+":"")+v.toFixed(Math.abs(v)<1?2:0)+"%"},layout:{background:{color:"transparent"},textColor:"#8b97ad"},
+function mkChart(el,h,fmt){const c=LightweightCharts.createChart(el,{height:h,localization:{priceFormatter:fmt},layout:{background:{color:"transparent"},textColor:"#8b97ad"},
   grid:{vertLines:{visible:false},horzLines:{color:"#1b2231"}},rightPriceScale:{borderVisible:false},timeScale:{borderVisible:false,timeVisible:true},handleScroll:false,handleScale:false});
-  eqChart._a=eqChart.addAreaSeries({lineWidth:3,priceLineVisible:false});eqChart._b=eqChart.addLineSeries({color:"#5b6579",lineWidth:1,lineStyle:2,priceLineVisible:false,lastValueVisible:false});
-  new ResizeObserver(()=>eqChart.applyOptions({width:el.clientWidth})).observe(el)}
-  const up=(eq.pnl.at(-1)||0)>=0,c=up?"#22c55e":"#ef4444";eqChart._a.applyOptions({lineColor:c,topColor:up?"rgba(34,197,94,.25)":"rgba(239,68,68,.25)",bottomColor:"rgba(0,0,0,0)"});
-  const dedupe=a=>a.filter((x,i)=>i===0||x.time>a[i-1].time);
-  eqChart._a.setData(dedupe(eq.t.map((t,i)=>({time:Math.floor(t/1000),value:eq.pct[i]}))));
-  eqChart._b.setData(dedupe(eq.btc.length?eq.t.map((t,i)=>({time:Math.floor(t/1000),value:eq.btc[i]})):[]));eqChart.timeScale().fitContent()}
+  new ResizeObserver(()=>c.applyOptions({width:el.clientWidth})).observe(el);return c}
+const dedupe=a=>a.filter((x,i)=>i===0||x.time>a[i-1].time);
+const ser=(t,v)=>dedupe(v&&v.length?t.map((x,i)=>({time:Math.floor(x/1000),value:v[i]})):[]);
+let cmpChart;
+function drawEquity(eq){
+  if(!eqChart){eqChart=mkChart($("#eqchart"),190,v=>(v<0?"-$":"$")+Math.abs(v).toFixed(Math.abs(v)<100?2:0));
+    eqChart._a=eqChart.addAreaSeries({lineWidth:3,priceLineVisible:false});
+    eqChart._c=eqChart.addLineSeries({color:"#f59e0b",lineWidth:1.5,priceLineVisible:false,lastValueVisible:false});
+    eqChart._s=eqChart.addLineSeries({color:"#60a5fa",lineWidth:1.5,priceLineVisible:false,lastValueVisible:false})}
+  const up=(eq.pnl.at(-1)||0)>=0;eqChart._a.applyOptions({lineColor:"#e8edf5",topColor:up?"rgba(34,197,94,.30)":"rgba(239,68,68,.30)",bottomColor:"rgba(0,0,0,0)"});
+  eqChart._a.setData(ser(eq.t,eq.pnl));eqChart._c.setData(ser(eq.t,eq.crypto));eqChart._s.setData(ser(eq.t,eq.stocks));eqChart.timeScale().fitContent();
+  if(!cmpChart){cmpChart=mkChart($("#cmpchart"),170,v=>(v>0?"+":"")+v.toFixed(Math.abs(v)<1?2:0)+"%");
+    cmpChart._a=cmpChart.addLineSeries({color:"#22c55e",lineWidth:3,priceLineVisible:false});
+    cmpChart._b=cmpChart.addLineSeries({color:"#f59e0b",lineWidth:1.5,lineStyle:2,priceLineVisible:false});
+    cmpChart._s=cmpChart.addLineSeries({color:"#60a5fa",lineWidth:1.5,lineStyle:2,priceLineVisible:false})}
+  cmpChart._a.setData(ser(eq.t,eq.pct));cmpChart._b.setData(ser(eq.t,eq.btc));cmpChart._s.setData(ser(eq.t,eq.spy));cmpChart.timeScale().fitContent()}
 
 async function loadMarkets(){data.m=await api("markets");renderMarkets()}
 function renderMarkets(){const l=(data.m||{})[mk]||[];$("#mklist").innerHTML=l.length?l.map(x=>`<div class="item" onclick="openSheet('${x.symbol}')"><div class="t">${x.name}</div>

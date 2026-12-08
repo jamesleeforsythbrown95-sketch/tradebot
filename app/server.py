@@ -90,16 +90,20 @@ def kind_of(name, meta):
 def summary():
     from tb.intel import mood
     pf = store.query("SELECT * FROM portfolio")
-    eq_total = pnl = today = 0.0
+    eq_total = pnl = today = pnl_retired = 0.0
+    by_market = {"crypto": 0.0, "stocks": 0.0}
     open_n = {"crypto": 0, "stocks": 0}
     running = 0
     for r in pf.itertuples():
         px = price(r.symbol, r.entry_price or 0)
         eq = r.cash + r.qty * px
+        if r.halted == 2:                      # retired experiments: kept out of the headline number
+            pnl_retired += eq - START
+            continue
         pnl += eq - START
-        if r.halted != 2:
-            running += 1
-            today += eq - (r.day_start_equity or eq)
+        by_market["stocks" if stocks.is_stock(r.symbol) else "crypto"] += eq - START
+        running += 1
+        today += eq - (r.day_start_equity or eq)
         if r.qty > 0:
             open_n["stocks" if stocks.is_stock(r.symbol) else "crypto"] += 1
         eq_total += eq
@@ -107,7 +111,8 @@ def summary():
     stale = [r.service for r in hb.itertuples() if now_ms() - r.ts > (600_000 if r.service in ("lab", "intel", "stocks") else 180_000)]
     m = mood(store, cfg)
     clock = stocks.market_clock() if stocks.enabled() else {}
-    return {"pnl": pnl, "pnl_pct": pnl / (START * max(len(pf), 1)), "capital": START * len(pf), "today": today,
+    return {"pnl": pnl, "pnl_pct": pnl / (START * max(running, 1)), "capital": START * running, "today": today,
+            "pnl_retired": pnl_retired, "by_market": by_market,
             "open": open_n, "max_open": cfg["risk"]["max_open_positions"], "running": running,
             "kill": store.control("kill_switch", "0") == "1", "stale": stale, "mood": m,
             "stock_market_open": bool(clock.get("is_open")), "stock_next_open": clock.get("next_open"),
@@ -118,21 +123,32 @@ def summary():
 def equity(days: int = 30):
     import pandas as pd
     since = now_ms() - days * 86_400_000
-    eq = store.query("SELECT ts, strategy, equity FROM equity WHERE ts >= ? ORDER BY ts", (since,))
+    # active strategies only (retired experiments are kept out of the headline)
+    eq = store.query("SELECT e.ts, e.strategy, e.equity, p.symbol FROM equity e JOIN portfolio p ON p.strategy = e.strategy "
+                     "WHERE e.ts >= ? AND p.halted != 2 ORDER BY e.ts", (since,))
     if eq.empty:
-        return {"t": [], "pnl": [], "btc": []}
+        return {"t": [], "pnl": [], "crypto": [], "stocks": [], "pct": [], "btc": [], "spy": []}
     wide = eq.pivot_table(index="ts", columns="strategy", values="equity").ffill()
     wide = wide.iloc[:: max(1, len(wide) // 400)]
-    pnl = (wide - START).fillna(0).sum(axis=1)
-    btc = store.candles(cfg["exchange"], "BTC/USDT", "1h", since_ms=int(wide.index.min()))
+    pnl_each = (wide - START).fillna(0)
+    sym = dict(zip(eq.strategy, eq.symbol))
+    is_stock = [stocks.is_stock(sym[c]) for c in pnl_each.columns]
+    st_cols = [c for c, s in zip(pnl_each.columns, is_stock) if s]
+    cr_cols = [c for c, s in zip(pnl_each.columns, is_stock) if not s]
+    pnl = pnl_each.sum(axis=1)
     capital = START * wide.shape[1]
-    bt = []
-    if len(btc):
-        b = btc.set_index("ts").close
-        b = b.reindex(wide.index, method="nearest")
-        bt = (100 * (b / b.iloc[0] - 1)).round(3).tolist()
+
+    def bench(exchange, symbol, tf):
+        c = store.candles(exchange, symbol, tf, since_ms=int(wide.index.min()) - 3 * 86_400_000)
+        if c.empty:
+            return []
+        b = c.set_index("ts").close.reindex(wide.index, method="nearest")
+        return (100 * (b / b.iloc[0] - 1)).round(3).tolist()
     return {"t": [int(x) for x in wide.index], "pnl": pnl.round(2).tolist(),
-            "pct": (100 * pnl / capital).round(3).tolist(), "btc": bt}
+            "crypto": pnl_each[cr_cols].sum(axis=1).round(2).tolist() if cr_cols else [],
+            "stocks": pnl_each[st_cols].sum(axis=1).round(2).tolist() if st_cols else [],
+            "pct": (100 * pnl / capital).round(3).tolist(),
+            "btc": bench(cfg["exchange"], "BTC/USDT", "1h"), "spy": bench(stocks.EXCHANGE, "SPY", "1d")}
 
 
 @app.get("/api/positions")

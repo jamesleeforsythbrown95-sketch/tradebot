@@ -112,10 +112,12 @@ def claude_report(store: Store, cfg: dict, hours: int = 24) -> str:
     for r in d["heartbeats"].itertuples():
         L.append(f"  {r.service}: last heartbeat {(d['now'] - r.ts) / 60000:.0f} min ago")
 
-    tot = sum(x["pnl"] for x in s)
+    tot = sum(x["pnl"] for x in live)
+    ret_pnl = sum(x["pnl"] for x in s if x["status"] == "retired")
     per = sum(x["pnl_period"] for x in live)
     L += ["", "== PORTFOLIO ==",
-          f"Total P&L: ${tot:,.2f} ({tot / (d['start'] * max(len(s), 1)):+.2%} of ${d['start'] * len(s):,.0f})",
+          f"Total P&L (active strategies): ${tot:,.2f} ({tot / (d['start'] * max(len(live), 1)):+.2%} of ${d['start'] * len(live):,.0f})"
+          f" · retired experiments, not counted: ${ret_pnl:,.2f}",
           f"P&L last {hours}h: ${per:,.2f}",
           f"Strategies: {len(live)} running, {len(s) - len(live)} retired · open trades: {sum(x['holding'] for x in s)}"
           f"/{cfg['risk']['max_open_positions']}"]
@@ -236,7 +238,7 @@ def daily_summary(store: Store, cfg: dict) -> str:
     s = d["strats"]
     live = [x for x in s if x["status"] != "retired"]
     per = sum(x["pnl_period"] for x in live)
-    tot = sum(x["pnl"] for x in s)
+    tot = sum(x["pnl"] for x in live)
     L = [f"☀️ Tradebot daily summary · {_t(d['now'], fmt='%a %d %b')}", "(paper trading, no real money)", "",
          f"{'📈' if per >= 0 else '📉'} Last 24h: ${per:+,.2f}",
          f"💰 Total since start: ${tot:+,.2f}",
