@@ -328,8 +328,24 @@ class PaperTrader:
             self._save(p)
             self.store.event("info", name, "Retired: no longer selected by the Strategy Lab")
 
+    def cleanup_known_glitches(self):
+        """One-off: remove the 3 Dec startup glitch (trend_btc 'bought' BTC at a 2-year-old price
+        while history was still downloading). Only touches that exact record."""
+        with self.store.conn() as c:
+            bad = c.execute("SELECT COUNT(*) FROM fills WHERE strategy='trend_btc' AND side='buy' "
+                            "AND price BETWEEN 89613 AND 89615").fetchone()[0]
+            if bad:
+                for t in ("portfolio", "fills", "equity", "signals", "shadow"):
+                    c.execute(f"DELETE FROM {t} WHERE strategy='trend_btc'")
+        if bad:
+            self.store.event("info", "paper", "Removed the 3 Dec startup glitch (trend_btc, -$1,315) from the books")
+
     def run_forever(self):
         self.store.event("info", "paper", "Paper trader started")
+        try:
+            self.cleanup_known_glitches()
+        except Exception as e:
+            self.store.event("warn", "paper", f"glitch cleanup: {e}"[:200])
         while True:
             strats = self.strategies()
             try:
