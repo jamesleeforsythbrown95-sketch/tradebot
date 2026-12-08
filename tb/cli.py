@@ -150,13 +150,15 @@ def intel_service(store, cfg):
     Claude Research Analyst, all on their own schedules."""
     from .analyst import run_analyst
     from .auditor import maybe_audit
+    from .events import update_earnings, update_macro
     from .intel import rescore_all, update_fear_greed, update_news, update_smart_money
+    from . import stocks as _stocks
     from .market import make_exchange
     from .universe import active_symbols
     icfg = cfg.get("intel", {})
     fex = make_exchange(cfg, futures=True)
     perps = set()
-    last = {"news": 0, "fng": 0, "smart": 0}
+    last = {"news": 0, "fng": 0, "smart": 0, "macro": 0, "earnings": 0}
     store.set_control("analyst_status", "idle")
     try:
         rescore_all(store)
@@ -165,6 +167,7 @@ def intel_service(store, cfg):
     while True:
         t = time.time()
         jobs = [("news", 600, lambda: update_news(store, cfg)),
+                ("macro", 6 * 3600, lambda: update_macro(store, cfg)),
                 ("fng", 3600, lambda: update_fear_greed(store))]
         if icfg.get("smart_money", True):
             def smart():
@@ -174,6 +177,8 @@ def intel_service(store, cfg):
                 coins = [s for s in active_symbols(store, cfg) if s in perps][: icfg.get("smart_money_coins", 12)]
                 update_smart_money(store, cfg, fex, coins)
             jobs.append(("smart", 900, smart))
+        if _stocks.enabled():
+            jobs.append(("earnings", 12 * 3600, lambda: update_earnings(store, cfg)))
         for name, every, fn in jobs:
             if t - last[name] >= every:
                 last[name] = t

@@ -230,6 +230,19 @@ def intel():
                                                     "status": store.control("analyst_status", "idle")}}
 
 
+@app.get("/api/risk")
+def risk_view():
+    from tb.correlation import correlation, themes
+    from tb.events import upcoming
+    up = upcoming(store, hours=24 * 10)
+    held = store.query("SELECT symbol FROM portfolio WHERE qty > 0").symbol.tolist()
+    groups = themes(store, cfg, held) if held else []
+    return {"events": [{"ts": int(r.ts), "kind": r.kind, "symbol": r.symbol, "title": r.title, "detail": r.detail}
+                       for r in up.itertuples()],
+            "bets": [{"assets": [s.split("/")[0] for s in g], "n": len(g)} for g in groups],
+            "max_correlated": cfg.get("correlation", {}).get("max_correlated", 2)}
+
+
 @app.get("/api/lab")
 def lab():
     out = {"status": store.control("lab_status", "idle")}

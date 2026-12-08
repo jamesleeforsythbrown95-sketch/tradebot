@@ -18,6 +18,7 @@ from .storage import Store, now_ms
 from .strategies import NICE_NAMES, make_target
 from .features import load as load_features
 from .universe import cfg_for as _crypto_cfg_for
+from . import correlation, events
 from . import stocks as stocks_mod
 
 HISTORY_BARS = 600
@@ -160,6 +161,15 @@ class PaperTrader:
 
     def _portfolio_veto(self, name, sym, now):
         risk, book = self.cfg["risk"], self._book()
+        # 📅 scheduled big news (earnings, Fed, CPI...)
+        ev = events.entry_block(self.store, self.cfg, sym, now)
+        if ev:
+            return ev
+        # 🔗 too many open trades that move together with this one (across both markets)
+        others = book[(book.qty > 0) & (book.strategy != name)].symbol.tolist()
+        corr = correlation.entry_block(self.store, self.cfg, sym, others)
+        if corr:
+            return corr
         stock = stocks_mod.is_stock(sym)
         book = book[book.symbol.map(stocks_mod.is_stock) == stock]      # limits apply per market
         open_ = book[(book.qty > 0) & (book.strategy != name)]   # exclude self (state not saved yet)
@@ -253,8 +263,11 @@ class PaperTrader:
             self._shadow_close(s["name"], price, "safety stop", cfg)
 
         # 1) hard exits
+        earn = events.exit_before_earnings(self.store, self.cfg, sym, now) if stock and p["qty"] > 0 else None
         if p["qty"] > 0 and killed:
             self._sell(p, price, "KILL SWITCH", cfg)
+        elif earn:
+            self._sell(p, price, earn, cfg)
         elif p["qty"] > 0 and price <= p["stop"]:
             self._sell(p, price, "stop-loss hit", cfg)
         if p["halted"] == ACTIVE and R.drawdown_breached(p["cash"] + p["qty"] * price, p["peak_equity"], cfg["risk"]):

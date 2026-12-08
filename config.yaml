@@ -70,6 +70,22 @@ stocks:
             AAPL, MSFT, NVDA, AMZN, GOOGL, META, TSLA, AVGO, AMD, NFLX, ORCL, CRM, ADBE, INTC, QCOM, MU, PLTR,
             JPM, BAC, V, MA, UNH, LLY, JNJ, XOM, CVX, COST, WMT, HD, PG, KO, PEP, DIS, NKE, BA, CAT, UBER, COIN]
 
+# 📅 EVENT CALENDAR: stay out of the way of big scheduled news
+events:
+  enabled: true
+  macro_block_before_h: 2     # no new trades from 2h before a big US release (Fed, CPI, jobs)...
+  macro_block_after_h: 1      # ...until 1h after
+  earnings_block_h: 36        # no new stock buys within 36h before that company's earnings
+  earnings_exit_h: 20         # sell a held stock if it reports within the next 20h
+  hold_through_earnings: false
+  earnings_days_ahead: 21
+
+# 🔗 CORRELATION GUARD: trades that move together are one bet
+correlation:
+  enabled: true
+  threshold: 0.7              # 'moves together' = daily-return correlation of 0.7+ over ~60 days
+  max_correlated: 2           # block a buy if 2+ open trades already move with it
+
 intel:
   smart_money: true          # Binance futures positioning (top traders vs crowd)
   smart_money_coins: 12      # how many of the biggest coins to track

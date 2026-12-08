@@ -118,6 +118,12 @@ input{width:100%;padding:15px;border-radius:14px;border:1px solid var(--line);ba
     <!-- INTEL -->
     <section class="tab" id="t-intel">
       <div class="card" id="mood"></div>
+      <h2>📅 Upcoming events</h2>
+      <div class="card small muted" style="margin-bottom:8px">No new trades around big US news; stocks are sold before their earnings.</div>
+      <div class="card list" id="events"></div>
+      <h2>🔗 Your open bets</h2>
+      <div class="card small muted" style="margin-bottom:8px">Trades that move together count as one bet. A new trade is blocked if 2 open trades already move with it.</div>
+      <div class="card list" id="bets"></div>
       <h2>🐋 Smart money</h2>
       <div class="card small muted" style="margin-bottom:8px">Share of the <b>biggest traders</b> betting on a rise vs <b>everyone</b>. When they disagree, the crowd is often wrong.</div>
       <div class="card list" id="smart"></div>
@@ -255,7 +261,12 @@ async function loadBots(){let rows=await api("scoreboard?retired="+(botf==="reti
     <div style="text-align:right"><div class="${cls(r["P&L $"])}" style="font-weight:800">${money(r["P&L $"])}</div><div class="small ${cls(r["P&L %"])}">${pct(r["P&L %"])}</div></div></div></div>`}).join("")
     :"<div class='card muted'>Nothing here yet.</div>"}
 
-async function loadIntel(){const d=await api("intel");const m=d.mood||{};
+async function loadIntel(){const [d,rk]=await Promise.all([api("intel"),api("risk")]);const m=d.mood||{};
+  const fmt=ts=>new Date(ts).toLocaleString([], {weekday:"short",hour:"numeric",minute:"2-digit"});
+  $("#events").innerHTML=rk.events.length?rk.events.map(e=>`<div class="item"><div><div class="t">${e.kind==="macro"?"🏛️":"📊"} ${esc(e.title)}</div>
+    <div class="muted small">${esc(e.detail)}</div></div><span class="pill ${e.ts-Date.now()<36e5*36?"a":""}">${fmt(e.ts)}</span></div>`).join(""):"<div class='muted small'>Nothing big scheduled (or still loading).</div>";
+  $("#bets").innerHTML=rk.bets.length?rk.bets.map(b=>`<div class="item"><div class="t">${b.assets.join(" + ")}</div>
+    <span class="pill ${b.n>=rk.max_correlated?"a":"g"}">${b.n>1?b.n+" trades, 1 bet":"independent"}</span></div>`).join(""):"<div class='muted small'>No open trades.</div>";
   $("#mood").innerHTML=m.fng==null?"<div class='muted'>Loading mood…</div>":`<div class="row"><div><div class="muted small">Fear & Greed index</div><div class="big ${m.fng<=24?"r":m.fng<=44?"a":"g"}">${m.fng}</div></div>
     <div style="text-align:right"><div style="font-weight:750">${m.label}</div><div class="muted small">week ago ${m.fng_week_ago??"–"}</div><div class="muted small">${m.breadth.up}/${m.breadth.total} coins in uptrend</div></div></div>
     <div class="gauge"><i style="left:calc(${m.fng}% - 2px)"></i></div><div class="row small muted"><span>Extreme fear</span><span>Extreme greed</span></div>

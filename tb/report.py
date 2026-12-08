@@ -167,6 +167,19 @@ def claude_report(store: Store, cfg: dict, hours: int = 24) -> str:
                      f"{o['max_drawdown']:.1%} trades {o['trades']} vs hold {o.get('buy_hold_return', 0):+.1%} · "
                      f"holdout {h['total_return']:+.1%} · {'PASS' if not failed else 'failed: ' + ', '.join(failed)}")
 
+    try:
+        from .correlation import themes
+        from .events import _nz, upcoming
+        up = upcoming(store, hours=24 * 7)
+        L += ["", "== UPCOMING EVENTS (next 7 days) =="]
+        L += [f"- {_nz(r.ts)} · {r.title} ({r.detail})" for r in up.itertuples()] or ["none scheduled / not loaded yet"]
+        held = store.query("SELECT symbol FROM portfolio WHERE qty > 0").symbol.tolist()
+        if held:
+            L.append("Open-trade bets (assets that move together are grouped): "
+                     + " | ".join(" + ".join(s.split("/")[0] for s in g) for g in themes(store, cfg, held)))
+    except Exception as e:
+        L.append(f"(events unavailable: {type(e).__name__})")
+
     sfiles = sorted(glob.glob(f"{cfg['reports_dir']}/lab_stocks_*.json"))
     L += ["", "== STOCK LAB (daily data, US stocks/ETFs) =="]
     if not sfiles:
@@ -250,6 +263,13 @@ def daily_summary(store: Store, cfg: dict) -> str:
         if len(gov):
             g = gov.iloc[gov.score.abs().argmax()]
             L.append(f"🏛️ Top gov headline: {g.title[:140]}")
+    except Exception:
+        pass
+    try:
+        from .events import _nz, upcoming
+        up = upcoming(store, hours=36)
+        if len(up):
+            L.append("📅 Next 36h: " + "; ".join(f"{r.title} {_nz(r.ts)}" for r in up.head(5).itertuples()))
     except Exception:
         pass
     halted = [x for x in live if x["status"] == "HALTED"]
