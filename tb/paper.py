@@ -36,6 +36,7 @@ class PaperTrader:
     def __init__(self, store: Store, cfg: dict):
         self.store, self.cfg = store, cfg
         self._auto_mtime, self._auto = None, []
+        self._blocked = {}
 
     # -- which strategies are live ------------------------------------------
     def strategies(self):
@@ -115,7 +116,8 @@ class PaperTrader:
         if len(open_) >= risk.get("max_open_positions", 99):
             return f"portfolio already has {len(open_)} open trades (max {risk['max_open_positions']})"
         if (open_.symbol == sym).sum() >= risk.get("max_positions_per_coin", 99):
-            return f"already holding {sym} in another strategy"
+            other = open_[open_.symbol == sym].strategy.iloc[0]
+            return f"{other} already holds {sym} (one strategy per coin)"
         live = book[book.halted != RETIRED]
         if len(live):
             eq = sum(r.cash + r.qty * self._price(r.symbol, 0) for r in live.itertuples())
@@ -203,9 +205,14 @@ class PaperTrader:
                     (R.daily_loss_breached(p["cash"], p["day_start_equity"], cfg["risk"]) and "strategy daily loss limit") or \
                     self._portfolio_veto(s["name"], sym, now)
                 if blocked:
-                    self.store.event("risk", s["name"], f"Skipped a buy on {sym}: {blocked}")
+                    if self._blocked.get(s["name"]) != blocked:     # log once per reason, not every hour
+                        self.store.event("risk", s["name"], f"{s['name']} wanted to buy {sym} but was blocked: {blocked}")
+                    self._blocked[s["name"]] = blocked
                 else:
+                    self._blocked.pop(s["name"], None)
                     self._buy(p, price, a, cfg)
+            elif target == 0:
+                self._blocked.pop(s["name"], None)
             p["last_bar_ts"] = last_ts
 
         equity = p["cash"] + p["qty"] * price
