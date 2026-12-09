@@ -92,9 +92,18 @@ input{width:100%;padding:15px;border-radius:14px;border:1px solid var(--line);ba
         <div class="small muted" id="retired" style="margin-top:6px"></div>
       </div>
       <div class="card">
-        <div class="row"><b>📈 Your bots</b><span class="muted small">profit / loss in $</span></div>
-        <div id="eqchart" style="height:190px;margin-top:8px"></div>
-        <div class="small muted" style="margin-top:6px"><span style="color:#e8edf5">━</span> total &nbsp; <span style="color:#f59e0b">━</span> crypto &nbsp; <span style="color:#60a5fa">━</span> stocks</div>
+        <div class="row"><b>🌐 All bots combined</b><span class="muted small">profit / loss</span></div>
+        <div id="eqchart" style="height:180px;margin-top:8px"></div>
+      </div>
+      <div class="card">
+        <div class="row"><b>🪙 Crypto testing</b><span class="muted small" id="crn"></span></div>
+        <div id="crchart" style="height:200px;margin-top:8px"></div>
+        <div class="small" id="crleg" style="margin-top:8px;line-height:1.9"></div>
+      </div>
+      <div class="card">
+        <div class="row"><b>📈 Stock testing</b><span class="muted small" id="stn"></span></div>
+        <div id="stchart" style="height:200px;margin-top:8px"></div>
+        <div class="small" id="stleg" style="margin-top:8px;line-height:1.9"></div>
       </div>
       <div class="card">
         <div class="row"><b>⚖️ Bots vs just holding</b><span class="muted small">% return</span></div>
@@ -237,14 +246,29 @@ function mkChart(el,h,fmt){const c=LightweightCharts.createChart(el,{height:h,lo
   new ResizeObserver(()=>c.applyOptions({width:el.clientWidth})).observe(el);return c}
 const dedupe=a=>a.filter((x,i)=>i===0||x.time>a[i-1].time);
 const ser=(t,v)=>dedupe(v&&v.length?t.map((x,i)=>({time:Math.floor(x/1000),value:v[i]})):[]);
+
+const PAL=["#22c55e","#f59e0b","#60a5fa","#e879f9","#f87171","#2dd4bf"];
+const usd=v=>(v<0?"-$":"$")+Math.abs(v).toFixed(Math.abs(v)<100?2:0);
+let crChart,stChart;
+function marketChart(ch,el,total,lines,legEl,nEl,n,label){
+  if(!ch){ch=mkChart(el,200,usd);ch._t=ch.addAreaSeries({lineColor:"#e8edf5",lineWidth:3,priceLineVisible:false,topColor:"rgba(232,237,245,.12)",bottomColor:"rgba(0,0,0,0)"});ch._l=[]}
+  ch._l.forEach(x=>ch.removeSeries(x));ch._l=[];
+  ch._t.setData(ser(window._eqT,total));
+  lines.forEach((ln,k)=>{const s=ch.addLineSeries({color:PAL[k%PAL.length],lineWidth:1.5,priceLineVisible:false,lastValueVisible:false});s.setData(ser(window._eqT,ln.v));ch._l.push(s)});
+  ch.timeScale().fitContent();
+  const tot=total&&total.length?total.at(-1):0;
+  nEl.textContent=n?n+" strategies":"";
+  legEl.innerHTML=(n?`<span style="color:#e8edf5">━ ${label} total <b class="${cls(tot)}">${money(tot)}</b></span><br>`:"<span class='muted'>No "+label.toLowerCase()+" strategies yet.</span>")+
+    lines.map((ln,k)=>`<span style="color:${PAL[k%PAL.length]}">━</span> ${esc(ln.name)} <b class="${cls(ln.last)}">${money(ln.last)}</b>`).join("<br>");
+  return ch}
 let cmpChart;
 function drawEquity(eq){
-  if(!eqChart){eqChart=mkChart($("#eqchart"),190,v=>(v<0?"-$":"$")+Math.abs(v).toFixed(Math.abs(v)<100?2:0));
-    eqChart._a=eqChart.addAreaSeries({lineWidth:3,priceLineVisible:false});
-    eqChart._c=eqChart.addLineSeries({color:"#f59e0b",lineWidth:1.5,priceLineVisible:false,lastValueVisible:false});
-    eqChart._s=eqChart.addLineSeries({color:"#60a5fa",lineWidth:1.5,priceLineVisible:false,lastValueVisible:false})}
-  const up=(eq.pnl.at(-1)||0)>=0;eqChart._a.applyOptions({lineColor:"#e8edf5",topColor:up?"rgba(34,197,94,.30)":"rgba(239,68,68,.30)",bottomColor:"rgba(0,0,0,0)"});
-  eqChart._a.setData(ser(eq.t,eq.pnl));eqChart._c.setData(ser(eq.t,eq.crypto));eqChart._s.setData(ser(eq.t,eq.stocks));eqChart.timeScale().fitContent();
+  window._eqT=eq.t;
+  if(!eqChart){eqChart=mkChart($("#eqchart"),180,usd);eqChart._a=eqChart.addAreaSeries({lineWidth:3,priceLineVisible:false})}
+  const up=(eq.pnl.at(-1)||0)>=0;eqChart._a.applyOptions({lineColor:up?"#22c55e":"#ef4444",topColor:up?"rgba(34,197,94,.30)":"rgba(239,68,68,.30)",bottomColor:"rgba(0,0,0,0)"});
+  eqChart._a.setData(ser(eq.t,eq.pnl));eqChart.timeScale().fitContent();
+  crChart=marketChart(crChart,$("#crchart"),eq.crypto,eq.crypto_lines||[],$("#crleg"),$("#crn"),eq.n_crypto||0,"Crypto");
+  stChart=marketChart(stChart,$("#stchart"),eq.stocks,eq.stocks_lines||[],$("#stleg"),$("#stn"),eq.n_stocks||0,"Stocks");
   if(!cmpChart){cmpChart=mkChart($("#cmpchart"),170,v=>(v>0?"+":"")+v.toFixed(Math.abs(v)<1?2:0)+"%");
     cmpChart._a=cmpChart.addLineSeries({color:"#22c55e",lineWidth:3,priceLineVisible:false});
     cmpChart._b=cmpChart.addLineSeries({color:"#f59e0b",lineWidth:1.5,lineStyle:2,priceLineVisible:false});

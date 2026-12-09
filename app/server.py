@@ -144,7 +144,20 @@ def equity(days: int = 30):
             return []
         b = c.set_index("ts").close.reindex(wide.index, method="nearest")
         return (100 * (b / b.iloc[0] - 1)).round(3).tolist()
+    meta = auto_meta()
+
+    def lines(cols):
+        """Per-strategy lines for the market charts: the 6 that moved most (others are flat)."""
+        ranked = sorted(cols, key=lambda c: -abs(pnl_each[c].iloc[-1]))[:6]
+        out = []
+        for c in ranked:
+            k, _ = kind_of(c, meta)
+            out.append({"name": f"{NICE_NAMES.get(k, k)} · {sym[c].split('/')[0]}", "v": pnl_each[c].round(2).tolist(),
+                        "last": round(float(pnl_each[c].iloc[-1]), 2)})
+        return out
     return {"t": [int(x) for x in wide.index], "pnl": pnl.round(2).tolist(),
+            "crypto_lines": lines(cr_cols), "stocks_lines": lines(st_cols),
+            "n_crypto": len(cr_cols), "n_stocks": len(st_cols),
             "crypto": pnl_each[cr_cols].sum(axis=1).round(2).tolist() if cr_cols else [],
             "stocks": pnl_each[st_cols].sum(axis=1).round(2).tolist() if st_cols else [],
             "pct": (100 * pnl / capital).round(3).tolist(),
