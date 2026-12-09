@@ -126,6 +126,24 @@ def entry_block(store: Store, cfg, symbol, now=None):
     return None
 
 
+def upcoming_macro(store: Store, cfg, now=None):
+    """The next big US release within the step-aside window, as (ts, title), or None."""
+    sa = _ec(cfg).get("step_aside", {})
+    if not _ec(cfg).get("enabled", True) or not sa.get("enabled", True):
+        return None
+    now = now or now_ms()
+    _ensure(store)
+    with store.conn() as c:
+        return c.execute("SELECT ts, title FROM calendar WHERE kind='macro' AND ts BETWEEN ? AND ? ORDER BY ts LIMIT 1",
+                         (now, now + sa.get("minutes_before", 60) * 60_000)).fetchone()
+
+
+def step_aside_applies(cfg, strategy_kind, symbol):
+    sa = _ec(cfg).get("step_aside", {})
+    market = "stocks" if "/" not in symbol else "crypto"
+    return strategy_kind in sa.get("strategies", []) and market in sa.get("markets", ["crypto"])
+
+
 def exit_before_earnings(store: Store, cfg, symbol, now=None):
     """For a stock we HOLD: reason to sell now (earnings before the next session), or None."""
     ec = _ec(cfg)

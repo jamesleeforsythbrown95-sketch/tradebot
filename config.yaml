@@ -79,6 +79,15 @@ events:
   earnings_exit_h: 20         # sell a held stock if it reports within the next 20h
   hold_through_earnings: false
   earnings_days_ahead: 21
+  # Step aside before big US news: short-term crypto trades close (or lock in profit) beforehand.
+  # Longer-term strategies (fear bounce/fading, trend follow, rotation) are left alone.
+  step_aside:
+    enabled: true
+    minutes_before: 60
+    markets: [crypto]
+    strategies: [breakout, crash_rebound, mean_reversion, funding_reversion]
+    in_profit: tighten       # 'tighten' = keep the trade but move the stop to lock in profit; 'close' = always sell
+    tighten_pct: 0.01        # new stop 1% under the price (never below break-even)
 
 # 🔗 CORRELATION GUARD: trades that move together are one bet
 correlation:

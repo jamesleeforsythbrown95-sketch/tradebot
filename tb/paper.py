@@ -46,6 +46,7 @@ class PaperTrader:
         self.store, self.cfg = store, cfg
         self._auto_cache = {}
         self._blocked = {}
+        self._stepped = {}
 
     # -- which strategies are live ------------------------------------------
     def _load_auto(self, fname, label):
@@ -268,6 +269,20 @@ class PaperTrader:
             self._sell(p, price, "KILL SWITCH", cfg)
         elif earn:
             self._sell(p, price, earn, cfg)
+        elif p["qty"] > 0 and events.step_aside_applies(self.cfg, s["strategy"], sym):
+            ev = events.upcoming_macro(self.store, self.cfg, now)
+            if ev and self._stepped.get(s["name"]) != ev[0]:
+                self._stepped[s["name"]] = ev[0]
+                sa = self.cfg["events"]["step_aside"]
+                fee = cfg["costs"]["fee_rate"]
+                if price > p["entry_price"] * (1 + 2 * fee) and sa.get("in_profit", "tighten") == "tighten":
+                    new_stop = max(p["stop"], p["entry_price"] * (1 + 2 * fee), price * (1 - sa.get("tighten_pct", 0.01)))
+                    p["stop"] = new_stop
+                    msg = f"📅 {ev[1]} soon: {s['name']} is in profit, so its stop moved up to {_px(new_stop)} to lock it in"
+                    self.store.event("risk", s["name"], msg)
+                    alerts.send(msg)
+                else:
+                    self._sell(p, price, f"📅 stepping aside before {ev[1]}", cfg)
         elif p["qty"] > 0 and price <= p["stop"]:
             self._sell(p, price, "stop-loss hit", cfg)
         if p["halted"] == ACTIVE and R.drawdown_breached(p["cash"] + p["qty"] * price, p["peak_equity"], cfg["risk"]):
