@@ -108,6 +108,9 @@ def lab_service(store, cfg):
                     gap = not set(syms) <= covered or not set(PARAM_GRID) <= set(last.get("strategies_tested", []))
                     if gap and time.time() - os.path.getmtime(reports[-1]) > 6 * 3600:   # at most every 6h
                         age_days = 1e9
+                    if last.get("profit_rules") != (cfg.get("profit") or {}):   # profit-taking rules changed -> retest now
+                        age_days = 1e9
+                        store.set_control("stock_lab_request", "1")
                 except (json.JSONDecodeError, OSError):
                     age_days = 1e9
             if requested or (age_days >= cfg["lab"]["every_days"] and data_ok):

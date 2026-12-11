@@ -56,6 +56,10 @@ class Store:
         self.path = path
         with self.conn() as c:
             c.executescript(SCHEMA)
+            cols = {r[1] for r in c.execute("PRAGMA table_info(portfolio)")}
+            for col, typ in (("high_price", "REAL DEFAULT 0"), ("wait_reset", "INTEGER DEFAULT 0")):
+                if col not in cols:                       # added for profit-taking (Dec 2026)
+                    c.execute(f"ALTER TABLE portfolio ADD COLUMN {col} {typ}")
 
     @contextmanager
     def conn(self):

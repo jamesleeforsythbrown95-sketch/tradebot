@@ -29,3 +29,29 @@ def buy_fill(price: float, costs: dict) -> float:
 
 def sell_fill(price: float, costs: dict) -> float:
     return price * (1 - costs["slippage_bps"] / 10_000)
+
+
+def profit_rules(cfg: dict, params: dict | None = None) -> dict:
+    """Profit-taking settings for a strategy: config `profit:` block, unless the strategy
+    opts out with params {"profit_exits": false} (used for 'hold' comparison experiments)."""
+    if params and params.get("profit_exits") is False:
+        return {}
+    return cfg.get("profit") or {}
+
+
+def profit_exit(entry: float, high: float, price: float, stop: float, pr: dict):
+    """Lock in wins. Returns (reason or None, new_stop).
+    - take_profit: sell everything once price is take_profit above entry (e.g. +8%).
+    - trailing: once the best price since entry is trail_after above entry, the stop follows
+      trail_pct below that best price (never moves down)."""
+    if not pr or entry <= 0:
+        return None, stop
+    tp = pr.get("take_profit")
+    if tp and price >= entry * (1 + tp):
+        return f"🎯 take-profit: up {price / entry - 1:+.1%} (target +{tp:.0%})", stop
+    arm, trail = pr.get("trail_after"), pr.get("trail_pct")
+    if arm and trail and high >= entry * (1 + arm):
+        stop = max(stop, high * (1 - trail))
+        if price <= stop:
+            return f"🔒 trailing stop: fell {trail:.0%} from its best ({high:.6g}), locked in {price / entry - 1:+.1%}", stop
+    return None, stop

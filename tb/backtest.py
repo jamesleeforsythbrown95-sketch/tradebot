@@ -28,9 +28,11 @@ from .universe import active_symbols, cfg_for
 # ---------------------------------------------------------------------------
 # Core simulator
 # ---------------------------------------------------------------------------
-def simulate(df: pd.DataFrame, target: pd.Series, cfg: dict, start=0, end=None, cash0=10_000.0):
+def simulate(df: pd.DataFrame, target: pd.Series, cfg: dict, start=0, end=None, cash0=10_000.0, params=None):
     """Simulate trading `target` positions over df.iloc[start:end]."""
     risk, costs = cfg["risk"], cfg["costs"]
+    pr = R.profit_rules(cfg, params)
+    tp, arm, trail = pr.get("take_profit"), pr.get("trail_after"), pr.get("trail_pct")
     fee = costs["fee_rate"]
     o, h, l, c = (df[k].to_numpy() for k in ("open", "high", "low", "close"))
     a = atr(df).to_numpy()
@@ -42,6 +44,7 @@ def simulate(df: pd.DataFrame, target: pd.Series, cfg: dict, start=0, end=None, 
     peak, day, day_start, halted = cash0, None, cash0, False
     eq, trades = np.empty(end - start), []
     entry_time = None
+    hi, wait_reset = 0.0, False     # best price since entry; after a profit exit, wait for the signal to reset
 
     def close_pos(i, px, reason):
         nonlocal cash, qty
@@ -57,9 +60,11 @@ def simulate(df: pd.DataFrame, target: pd.Series, cfg: dict, start=0, end=None, 
             day, day_start = days[i], cash + qty * o[i]
         if i > start and not halted:
             # 1) act on yesterday-close's signal at today's open
+            if tgt[i - 1] == 0:
+                wait_reset = False
             if qty > 0 and tgt[i - 1] == 0:
                 close_pos(i, o[i], "signal")
-            elif qty == 0 and tgt[i - 1] == 1:
+            elif qty == 0 and tgt[i - 1] == 1 and not wait_reset:
                 equity_now = cash
                 if not R.daily_loss_breached(equity_now, day_start, risk):
                     fill = R.buy_fill(o[i], costs)
@@ -71,9 +76,20 @@ def simulate(df: pd.DataFrame, target: pd.Series, cfg: dict, start=0, end=None, 
                             cost = cash
                         cash -= cost
                         qty, stop, entry, entry_time = q, st, fill, df.index[i]
-            # 2) protective stop inside the bar
+                        hi = fill
+            # 2) protective stop inside the bar (trailing stop uses the best price of EARLIER bars)
+            trailing = False
+            if qty > 0 and arm and trail and hi >= entry * (1 + arm) and hi * (1 - trail) > stop:
+                stop, trailing = hi * (1 - trail), True
             if qty > 0 and l[i] <= stop:
-                close_pos(i, min(o[i], stop), "stop")
+                close_pos(i, min(o[i], stop), "trailing_stop" if trailing or stop > entry else "stop")
+                wait_reset = wait_reset or trailing or stop > entry
+            # 3) take-profit inside the bar (checked after the stop: the conservative order)
+            if qty > 0 and tp and h[i] >= entry * (1 + tp):
+                close_pos(i, max(o[i], entry * (1 + tp)), "take_profit")
+                wait_reset = True
+            if qty > 0:
+                hi = max(hi, h[i])
         equity = cash + qty * c[i]
         peak = max(peak, equity)
         if not halted and R.drawdown_breached(equity, peak, risk):
@@ -235,6 +251,7 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, m
         json.dump({"created": stamp, "config_costs": cfg["costs"], "config_risk": cfg["risk"],
                    "skipped_not_enough_history": skipped, "strategy_summary": summary,
                    "paper_deployment": deploy, "strategies_tested": list(strategies or PARAM_GRID), "symbols_attempted": list(symbols),
+                   "profit_rules": cfg.get("profit") or {},
                    "results": results}, f, indent=1, default=str)
     auto = f"{cfg['reports_dir']}/paper_auto{'_stocks' if stocks else ''}.json"
     with open(auto + ".tmp", "w") as f:

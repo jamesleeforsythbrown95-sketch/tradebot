@@ -73,7 +73,8 @@ class PaperTrader:
         # experimental lane: trade live with PAPER money to learn, even without passing the Lab
         for e in self.cfg["paper"].get("experimental") or []:
             for sym in e["symbols"]:
-                pinned.append({"name": f"exp_{e['strategy']}_{sym.split('/')[0]}".lower(), "strategy": e["strategy"],
+                tag = f"_{e['tag']}" if e.get("tag") else ""
+                pinned.append({"name": f"exp_{e['strategy']}_{sym.split('/')[0]}{tag}".lower(), "strategy": e["strategy"],
                                "symbol": sym, "timeframe": "1h", "params": e.get("params", {}), "status": "experimental"})
         seen, out = set(), []
         for s in pinned + auto:
@@ -90,7 +91,8 @@ class PaperTrader:
             row = c.execute("SELECT halted FROM portfolio WHERE strategy=?", (s["name"],)).fetchone()
             if not row:
                 cash = float(self.cfg["paper"]["starting_cash"])
-                c.execute("INSERT INTO portfolio VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                c.execute("INSERT INTO portfolio(strategy,symbol,cash,qty,entry_price,stop,peak_equity,day,"
+                          "day_start_equity,halted,last_bar_ts,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                           (s["name"], s["symbol"], cash, 0.0, 0.0, 0.0, cash, "", cash, ACTIVE, 0, now_ms()))
             elif row[0] == RETIRED:
                 c.execute("UPDATE portfolio SET halted=? WHERE strategy=?", (ACTIVE, s["name"]))
@@ -209,8 +211,10 @@ class PaperTrader:
         qty = min(qty, p["cash"] / (fill * (1 + fee)))
         fee_amt = qty * fill * fee
         p["cash"] -= qty * fill + fee_amt
-        p.update(qty=qty, entry_price=fill, stop=stop)
-        self._fill(p, "buy", qty, fill, fee_amt, f"signal, safety stop {_px(stop)}")
+        p.update(qty=qty, entry_price=fill, stop=stop, high_price=fill)
+        pr = R.profit_rules(cfg, self._params)
+        extra = f" · sells at {_px(fill * (1 + pr['take_profit']))} (+{pr['take_profit']:.0%})" if pr.get("take_profit") else ""
+        self._fill(p, "buy", qty, fill, fee_amt, f"signal, safety stop {_px(stop)}{extra}")
 
     def _sell(self, p, price, reason, cfg):
         fill = R.sell_fill(price, cfg["costs"])
@@ -218,11 +222,12 @@ class PaperTrader:
         fee_amt = proceeds * cfg["costs"]["fee_rate"]
         p["cash"] += proceeds - fee_amt
         self._fill(p, "sell", p["qty"], fill, fee_amt, reason)
-        p.update(qty=0.0, entry_price=0.0, stop=0.0)
+        p.update(qty=0.0, entry_price=0.0, stop=0.0, high_price=0.0)
 
     def step(self, s, now=None):
         now = now or now_ms()
         self._ensure(s)
+        self._params = s.get("params", {})
         p = self._load(s["name"])
         sym, tf = s["symbol"], s.get("timeframe", "1h")
         ex, stock = stocks_mod.exchange_for(self.cfg, sym), stocks_mod.is_stock(sym)
@@ -284,7 +289,23 @@ class PaperTrader:
                 else:
                     self._sell(p, price, f"📅 stepping aside before {ev[1]}", cfg)
         elif p["qty"] > 0 and price <= p["stop"]:
-            self._sell(p, price, "stop-loss hit", cfg)
+            locked = p["stop"] > p["entry_price"]
+            self._sell(p, price, "🔒 trailing stop hit (profit locked in)" if locked else "stop-loss hit", cfg)
+            if locked:
+                p["wait_reset"] = 1      # don't jump straight back in: wait for a fresh buy signal
+        elif p["qty"] > 0:
+            # 1b) lock in wins: take-profit target and trailing stop
+            p["high_price"] = max(p.get("high_price") or 0.0, price, p["entry_price"])
+            reason, new_stop = R.profit_exit(p["entry_price"], p["high_price"], price, p["stop"],
+                                             R.profit_rules(cfg, self._params))
+            if new_stop > p["stop"] and p["stop"] <= p["entry_price"] < new_stop:
+                msg = f"🔒 {s['name']} is up enough to start a trailing stop at {_px(new_stop)}: this trade can't turn into a loss now"
+                self.store.event("risk", s["name"], msg)
+                alerts.send(msg)
+            p["stop"] = new_stop
+            if reason:
+                self._sell(p, price, reason, cfg)
+                p["wait_reset"] = 1      # don't jump straight back in: wait for a fresh buy signal
         if p["halted"] == ACTIVE and R.drawdown_breached(p["cash"] + p["qty"] * price, p["peak_equity"], cfg["risk"]):
             if p["qty"] > 0:
                 self._sell(p, price, "max drawdown - strategy halted", cfg)
@@ -302,8 +323,12 @@ class PaperTrader:
                           (last_ts, s["name"], sym, target, price, json.dumps({"atr": round(a, 6)})))
             if target == 0:
                 self._shadow_close(s["name"], price, "exit signal", cfg)
+            if target == 0:
+                p["wait_reset"] = 0
             if p["qty"] > 0 and target == 0:
                 self._sell(p, price, "strategy exit signal", cfg)
+            elif p["qty"] == 0 and target == 1 and p.get("wait_reset"):
+                pass                     # took profit on this signal already; wait for it to reset
             elif p["qty"] == 0 and target == 1:
                 blocked = (killed and "kill switch is on") or (p["halted"] and "strategy is halted") or \
                     (R.daily_loss_breached(p["cash"], p["day_start_equity"], cfg["risk"]) and "strategy daily loss limit") or \

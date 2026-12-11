@@ -42,6 +42,13 @@ risk:
   portfolio_daily_loss_limit: 0.05   # all entries blocked after the whole book loses 5% in a day
   btc_crash_guard: 0.05      # no new entries anywhere if BTC fell 5%+ in the last 24h
 
+# PROFIT-TAKING (used by the Lab's backtests AND the paper trader, so tests match live trading)
+profit:
+  take_profit: 0.08          # sell the whole position once it's up 8%
+  trail_after: 0.04          # once a trade has been up 4%, start a trailing stop...
+  trail_pct: 0.03            # ...that sells if price falls 3% from its best since entry
+  # after a profit exit, the strategy waits for a fresh buy signal before buying again
+
 lab:
   every_days: 7              # rerun the Strategy Lab automatically each week
   min_bars: 13700            # coins need ~570 days of hourly data (12-month train + 3-month test + 20% holdout)
@@ -58,6 +65,8 @@ paper:
     - {strategy: fear_fading,   symbols: [BTC/USDT, ETH/USDT],           params: {low: 15, trigger: 25, exit_fng: 55}}
     - {strategy: crash_rebound, symbols: [BTC/USDT, ETH/USDT, SOL/USDT], params: {drop: 0.15, bounce: 0.05, hold: 120}}
     - {strategy: fear_bounce,   symbols: [BTC/USDT],                     params: {max_fng: 20, exit_fng: 50, confirm: 24}}
+    # comparison: the same idea WITHOUT profit-taking (holds until fear fades), to see which does better
+    - {strategy: fear_bounce,   symbols: [BTC/USDT], tag: hold,          params: {max_fng: 20, exit_fng: 50, confirm: 24, profit_exits: false}}
 
 # US STOCKS (paper only, data from Alpaca; keys in .env). The market is open about
 # 3:30am-10am NZ time on weekdays, so stock trades happen overnight NZ time.
