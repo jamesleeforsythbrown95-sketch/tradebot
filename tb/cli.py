@@ -114,7 +114,7 @@ def lab_service(store, cfg):
                 store.set_control("lab_request", "0")
                 store.set_control("lab_status", "running: starting")
                 store.event("info", "lab", "Strategy Lab run started" + (" (requested from dashboard)" if requested else " (weekly)"))
-                run_lab(store, cfg, progress=lambda m: store.set_control("lab_status", "running: " + m.replace("[lab] ", "")))
+                run_lab(store, cfg, progress=lab_progress(store, "running: "))
                 store.set_control("lab_status", "idle")
                 if requested:
                     store.set_control("stock_lab_request", "1")     # "Run Lab now" also reruns stocks
@@ -126,6 +126,15 @@ def lab_service(store, cfg):
             store.set_control("lab_status", "idle")
         store.heartbeat("lab")
         time.sleep(60)
+
+
+def lab_progress(store, prefix):
+    """Progress callback that also keeps the lab's heartbeat fresh during long runs,
+    so the app doesn't flag a busy lab as 'not responding'."""
+    def cb(m):
+        store.set_control("lab_status", prefix + m.replace("[lab] ", ""))
+        store.heartbeat("lab")
+    return cb
 
 
 def maybe_stock_lab(store, cfg, run_lab):
@@ -141,7 +150,7 @@ def maybe_stock_lab(store, cfg, run_lab):
         store.set_control("stock_lab_request", "0")
         store.event("info", "lab", "Stock Lab run started")
         run_lab(store, cfg, market="stocks",
-                progress=lambda m: store.set_control("lab_status", "running (stocks): " + m.replace("[lab] ", "")))
+                progress=lab_progress(store, "running (stocks): "))
         store.set_control("lab_status", "idle")
 
 
