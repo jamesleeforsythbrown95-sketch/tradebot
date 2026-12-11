@@ -110,7 +110,7 @@ def claude_report(store: Store, cfg: dict, hours: int = 24) -> str:
          "== SYSTEM ==",
          f"Code version: {code_version()} · Kill switch: {'ON' if d['kill'] else 'off'} · Coins followed: {d['coins']} · Lab: {d['lab_status']}"]
     for r in d["heartbeats"].itertuples():
-        L.append(f"  {r.service}: last heartbeat {max(0, d["now"] - r.ts) / 60000:.0f} min ago")
+        L.append(f"  {r.service}: last heartbeat {max(0, d['now'] - r.ts) / 60000:.0f} min ago")
 
     tot = sum(x["pnl"] for x in live)
     ret_pnl = sum(x["pnl"] for x in s if x["status"] == "retired")
