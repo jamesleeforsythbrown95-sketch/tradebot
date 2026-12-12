@@ -79,6 +79,27 @@ def gather(store: Store, cfg: dict, hours: int = 24) -> dict:
             "lab_status": store.control("lab_status", "idle")}
 
 
+def _lanes_lines(store, cfg) -> list[str]:
+    """💰 passed strategies (the system's real result, results of leavers locked in) vs 🧪 testing area."""
+    try:
+        from .lanes import PASSED, lane_series, lane_trades, segments
+        P = lane_series(store, (PASSED,), points=50)
+        T = lane_series(store, ("watch", "probation", "experimental", "pinned"), points=50, exclude_retired=True)
+        n, wins, rets = lane_trades(store, (PASSED,))
+        seg = segments(store, (PASSED,))
+        since = _t(int(seg.start_ts.min()), fmt="%d %b") if not seg.empty else "-"
+        demoted = json.loads(store.control("passed_demoted", "{}") or "{}")
+        out = ["", "== 💰 PASSED STRATEGIES (the system's real result, tracked since " + since + ") ==",
+               f"Result: ${P['live'] + P['locked']:+,.2f} · still passed: ${P['live']:+,.2f} ({P['active']} strategies)"
+               f" · locked in from ones that left: ${P['locked']:+,.2f}",
+               f"Finished trades while passed: {n} · won {wins}" + (f" · avg {sum(rets) / n:+.2%}" if n else ""),
+               f"Moved off the money side by the give-back limit (all time): {len(demoted)}",
+               f"🧪 Testing area (watch/probation/experiments, active only): ${T['live'] + T['locked']:+,.2f} ({T['active']} strategies)"]
+        return out
+    except Exception as e:                                       # noqa: BLE001
+        return ["", f"(passed-strategies section unavailable: {type(e).__name__})"]
+
+
 def code_version() -> str:
     """Deployed git commit, read straight from .git (no git binary needed in the container)."""
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".git")
@@ -122,6 +143,7 @@ def claude_report(store: Store, cfg: dict, hours: int = 24) -> str:
           f"P&L last {hours}h: ${per:,.2f}",
           f"Strategies: {len(live)} running, {len(s) - len(live)} retired · open trades: {sum(x['holding'] for x in s)}"
           f"/{cfg['risk']['max_open_positions']}"]
+    L += _lanes_lines(store, cfg)
 
     from .scoreboard import scoreboard_text
     L += ["", "== SCOREBOARD (live paper P&L, graded A-F; 'Too early' = under 3 trades) ==", scoreboard_text(store, cfg)]
@@ -241,10 +263,18 @@ def daily_summary(store: Store, cfg: dict) -> str:
     per = sum(x["pnl_period"] for x in live)
     tot = sum(x["pnl"] for x in live)
     L = [f"☀️ Tradebot daily summary · {_t(d['now'], fmt='%a %d %b')}", "(paper trading, no real money)", "",
-         f"{'📈' if per >= 0 else '📉'} Last 24h: ${per:+,.2f}",
-         f"💰 Total since start: ${tot:+,.2f}",
+         f"{'📈' if per >= 0 else '📉'} Last 24h (all active): ${per:+,.2f}",
+         f"📊 All active strategies: ${tot:+,.2f}",
          f"🤖 {len(live)} {'strategy' if len(live) == 1 else 'strategies'} running · {sum(x['holding'] for x in s)} open trades",
          f"🔁 {len(d['recent_fills'])} trades in the last 24h"]
+    try:
+        from .lanes import PASSED, lane_series, lane_trades
+        P = lane_series(store, (PASSED,), points=20)
+        n, wins, _ = lane_trades(store, (PASSED,))
+        L.insert(3, f"💰 Passed strategies (the real result): ${P['live'] + P['locked']:+,.2f} · {P['active']} passed · "
+                    f"{n} finished trades, {wins} won")
+    except Exception:                                            # noqa: BLE001
+        pass
     try:
         from .scoreboard import scoreboard_text
         L += ["", "🏅 Scoreboard (top 5):", scoreboard_text(store, cfg, top=5), ""]

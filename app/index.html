@@ -85,15 +85,27 @@ input{width:100%;padding:15px;border-radius:14px;border:1px solid var(--line);ba
     <!-- HOME -->
     <section class="tab on" id="t-home">
       <div id="banner"></div>
-      <div class="card">
-        <div class="muted">Total profit / loss · active strategies</div>
-        <div class="big" id="pnl">–</div>
-        <div class="row"><span id="pnlpct" class="pill">–</span><span class="muted small" id="today">–</span></div>
-        <div class="small muted" id="retired" style="margin-top:6px"></div>
+      <div class="card" style="border-color:rgba(34,197,94,.45)">
+        <div class="row"><b>💰 Passed strategies</b><span class="muted small" id="p-n"></span></div>
+        <div class="muted small">The system's real result: only strategies that passed every Lab test. Results of ones that later leave stay counted.</div>
+        <div class="big" id="p-pnl" style="margin-top:6px">–</div>
+        <div class="small muted" id="p-sub"></div>
+        <div id="pchart" style="height:210px;margin-top:8px"></div>
+        <div class="small" id="pleg" style="margin-top:8px;line-height:1.9"></div>
       </div>
       <div class="card">
-        <div class="row"><b>🌐 All bots combined</b><span class="muted small">profit / loss</span></div>
-        <div id="eqchart" style="height:180px;margin-top:8px"></div>
+        <div class="row"><b>🧪 Testing area</b><span class="muted small" id="t-n"></span></div>
+        <div class="muted small">On watch, probation and experiments: learning with paper money. Retired tests are left out.</div>
+        <div class="big" id="t-pnl" style="margin-top:6px;font-size:30px">–</div>
+        <div id="tchart" style="height:190px;margin-top:8px"></div>
+        <div class="small" id="tleg" style="margin-top:8px;line-height:1.9"></div>
+      </div>
+      <h2>More detail</h2>
+      <div class="card">
+        <div class="muted">All active strategies (passed + testing)</div>
+        <div class="big" id="pnl" style="font-size:30px">–</div>
+        <div class="row"><span id="pnlpct" class="pill">–</span><span class="muted small" id="today">–</span></div>
+        <div class="small muted" id="retired" style="margin-top:6px"></div>
       </div>
       <div class="card">
         <div class="row"><b>🪙 Crypto testing</b><span class="muted small" id="crn"></span></div>
@@ -240,7 +252,7 @@ async function loadHome(){
     :"<div class='card muted'>No open trades. The bots are waiting for their setups.</div>";
   $("#trades").innerHTML=tr.length?tr.map(t=>`<div class="item"><div><div class="t">${t.side==="buy"?"🟢 Bought":"🔴 Sold"} ${t.asset} <span class="muted small">${px(t.price)}</span></div>
     <div class="muted small">${esc(t.strategy)} · ${esc(t.reason)}</div></div><div class="muted small">${ago(t.ts)}</div></div>`).join(""):"<div class='muted'>No trades yet.</div>";
-  const eq=await api("equity?days=30");drawEquity(eq)}
+  const [eq,ln]=await Promise.all([api("equity?days=30"),api("lanes")]);drawEquity(eq);drawLanes(ln)}
 
 function mkChart(el,h,fmt){const c=LightweightCharts.createChart(el,{height:h,localization:{priceFormatter:fmt},layout:{background:{color:"transparent"},textColor:"#8b97ad"},
   grid:{vertLines:{visible:false},horzLines:{color:"#1b2231"}},rightPriceScale:{borderVisible:false},timeScale:{borderVisible:false,timeVisible:true},handleScroll:false,handleScale:false});
@@ -263,11 +275,31 @@ function marketChart(ch,el,total,lines,legEl,nEl,n,label){
     lines.map((ln,k)=>`<span style="color:${PAL[k%PAL.length]}">━</span> ${esc(ln.name)} <b class="${cls(ln.last)}">${money(ln.last)}</b>`).join("<br>");
   return ch}
 let cmpChart;
+let pChart,tChart;
+function laneChart(ch,el,h,L,legEl,label,empty){
+  if(!ch){ch=mkChart(el,h,usd);ch._t=ch.addAreaSeries({lineWidth:3,priceLineVisible:false});ch._l=[]}
+  ch._l.forEach(x=>ch.removeSeries(x));ch._l=[];
+  const tot=L.total.length?L.total.at(-1):0,up=tot>=0;
+  ch._t.applyOptions({lineColor:up?"#22c55e":"#ef4444",topColor:up?"rgba(34,197,94,.28)":"rgba(239,68,68,.28)",bottomColor:"rgba(0,0,0,0)"});
+  ch._t.setData(ser(L.t,L.total));
+  L.lines.forEach((ln,k)=>{const s=ch.addLineSeries({color:PAL[(k+1)%PAL.length],lineWidth:1.5,priceLineVisible:false,lastValueVisible:false});s.setData(ser(L.t,ln.v));ch._l.push(s)});
+  ch.timeScale().fitContent();
+  legEl.innerHTML=L.t.length?`<span>━ ${label} total <b class="${cls(tot)}">${money(tot)}</b></span><br>`+
+    L.lines.map((ln,k)=>`<span style="color:${PAL[(k+1)%PAL.length]}">━</span> ${esc(ln.name)} <b class="${cls(ln.last)}">${money(ln.last)}</b>`).join("<br>"):`<span class="muted">${empty}</span>`;
+  return ch}
+function drawLanes(ln){
+  const P=ln.passed,T=ln.testing;
+  $("#p-pnl").textContent=money(P.pnl);$("#p-pnl").className="big "+cls(P.pnl);
+  $("#p-n").textContent=P.active+" passed now";
+  $("#p-sub").innerHTML=(P.trades?`${P.trades} finished trades · ${P.wins} won (${Math.round(100*P.wins/P.trades)}%) · avg ${pct(P.avg)}`:"No finished trades yet")+
+    (Math.abs(P.locked)>0.5?`<br>Locked in from strategies that left: <b class="${cls(P.locked)}">${money(P.locked)}</b>`:"")+
+    `<br>Leaves the money side if it gives back ${Math.round(100*(ln.guard.give_back||.4))}% of its profit or falls ${Math.round(100*(ln.guard.floor||.05))}% (finished trades)`;
+  pChart=laneChart(pChart,$("#pchart"),210,P,$("#pleg"),"Passed","Starts with the first passed strategy's trades.");
+  $("#t-pnl").textContent=money(T.pnl);$("#t-pnl").className="big "+cls(T.pnl);$("#t-pnl").style.fontSize="30px";
+  $("#t-n").textContent=T.active+" testing";
+  tChart=laneChart(tChart,$("#tchart"),190,T,$("#tleg"),"Testing","Nothing in testing yet.")}
 function drawEquity(eq){
   window._eqT=eq.t;
-  if(!eqChart){eqChart=mkChart($("#eqchart"),180,usd);eqChart._a=eqChart.addAreaSeries({lineWidth:3,priceLineVisible:false})}
-  const up=(eq.pnl.at(-1)||0)>=0;eqChart._a.applyOptions({lineColor:up?"#22c55e":"#ef4444",topColor:up?"rgba(34,197,94,.30)":"rgba(239,68,68,.30)",bottomColor:"rgba(0,0,0,0)"});
-  eqChart._a.setData(ser(eq.t,eq.pnl));eqChart.timeScale().fitContent();
   crChart=marketChart(crChart,$("#crchart"),eq.crypto,eq.crypto_lines||[],$("#crleg"),$("#crn"),eq.n_crypto||0,"Crypto");
   stChart=marketChart(stChart,$("#stchart"),eq.stocks,eq.stocks_lines||[],$("#stleg"),$("#stn"),eq.n_stocks||0,"Stocks");
   if(!cmpChart){cmpChart=mkChart($("#cmpchart"),170,v=>(v>0?"+":"")+v.toFixed(Math.abs(v)<1?2:0)+"%");

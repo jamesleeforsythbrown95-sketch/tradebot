@@ -3,7 +3,11 @@ target, the rest later), so a trade = one buy plus every sell until the position
 
 
 def round_trips(fills) -> list[float]:
-    """Return per-trade returns (after fees) for CLOSED trades, oldest first.
+    return [r for r, _ in round_trips_detailed(fills)]
+
+
+def round_trips_detailed(fills) -> list[tuple[float, int]]:
+    """Return (return after fees, exit time) for CLOSED trades, oldest first.
     `fills`: rows with side, qty, price and (optionally) fee, in time order, for ONE strategy."""
     rets, cost, proceeds, open_qty = [], 0.0, 0.0, 0.0
     has_fee = "fee" in getattr(fills, "columns", [])
@@ -12,12 +16,12 @@ def round_trips(fills) -> list[float]:
         q = float(r.qty or 0)
         if r.side == "buy":
             if open_qty > 1e-12 and cost:           # shouldn't happen (one position at a time); close it out
-                rets.append(proceeds / cost - 1)
+                rets.append((proceeds / cost - 1, int(getattr(r, "ts", 0) or 0)))
             cost, proceeds, open_qty = q * r.price + fee, 0.0, q
         elif open_qty > 1e-12:
             proceeds += q * r.price - fee
             open_qty -= q
             if open_qty <= max(1e-9, 1e-6 * q):     # fully sold -> trade complete
-                rets.append(proceeds / cost - 1 if cost else 0.0)
+                rets.append((proceeds / cost - 1 if cost else 0.0, int(getattr(r, "ts", 0) or 0)))
                 cost, proceeds, open_qty = 0.0, 0.0, 0.0
     return rets

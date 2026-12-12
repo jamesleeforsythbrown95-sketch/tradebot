@@ -47,6 +47,8 @@ class PaperTrader:
         self._auto_cache = {}
         self._blocked = {}
         self._stepped = {}
+        from .lanes import LaneTracker
+        self.lanes = LaneTracker(store)        # remembers which lane each strategy was in, and when
 
     # -- which strategies are live ------------------------------------------
     def _load_auto(self, fname, label):
@@ -69,6 +71,18 @@ class PaperTrader:
         from .backtest import load_blocklist
         blocked = load_blocklist(self.cfg)
         auto = [s for s in all_auto if s["name"] not in blocked]
+        demoted = json.loads(self.store.control("passed_demoted", "{}") or "{}")
+        if demoted:
+            lab_time = {}
+            for fname in ("paper_auto.json", "paper_auto_stocks.json"):
+                try:
+                    lab_time[fname] = os.path.getmtime(os.path.join(self.cfg["reports_dir"], fname)) * 1000
+                except OSError:
+                    pass
+            def lab_ran(s):     # when this strategy's Lab (crypto or stock) last chose its line-up
+                return lab_time.get("paper_auto_stocks.json" if stocks_mod.is_stock(s["symbol"]) else "paper_auto.json", 0)
+            auto = [{**s, "status": "watch", "note": "gave back too much profit; returns if the Lab passes it again"}
+                    if s.get("status") == "promoted" and demoted.get(s["name"], 0) > lab_ran(s) else s for s in auto]
         pinned = [{**s, "status": "pinned"} for s in self.cfg["paper"].get("strategies") or []]
         # experimental lane: trade live with PAPER money to learn, even without passing the Lab
         for e in self.cfg["paper"].get("experimental") or []:
@@ -229,6 +243,26 @@ class PaperTrader:
         p["cash"] += proceeds - fee_amt
         self._fill(p, "sell", p["qty"], fill, fee_amt, reason)
         p.update(qty=0.0, entry_price=0.0, stop=0.0, high_price=0.0, partial_done=0)
+        self._passed_guard(p)
+
+    def _passed_guard(self, p):
+        """Give-back limit: a passed strategy that hands back too much of its profit (finished trades)
+        moves off the money side to 'on watch' until the Lab passes it again. Its result so far stays counted."""
+        g = dict(self.cfg.get("passed_guard") or {})
+        if not g.get("enabled", True):
+            return
+        g["start_cash"] = float(self.cfg["paper"]["starting_cash"])
+        why = self.lanes.trade_closed(p["strategy"], p["cash"], g)
+        if not why:
+            return
+        demoted = json.loads(self.store.control("passed_demoted", "{}") or "{}")
+        demoted[p["strategy"]] = now_ms()
+        self.store.set_control("passed_demoted", json.dumps(demoted))
+        self.lanes.update(p["strategy"], "watch", p["cash"])
+        msg = (f"📉 {p['strategy']} moved off the money side: {why}. Its result so far stays counted; "
+               f"it keeps trading in the testing area and returns if it passes the Lab again.")
+        self.store.event("risk", p["strategy"], msg)
+        alerts.send(msg)
 
     def _sell_part(self, p, price, share, reason, cfg):
         """Sell part of the position (profit-taking); the rest stays open with the same entry price."""
@@ -266,6 +300,7 @@ class PaperTrader:
         if candles_stale and not tick_fresh:
             return
         price = tick[1] if tick_fresh else float(df["close"].iloc[-1])
+        self.lanes.update(s["name"], s.get("status") or "pinned", p["cash"] + p["qty"] * price, now)
         # Stocks only trade while the US market is open; otherwise just keep the balance up to date
         if stock and not self.market_is_open():
             with self.store.conn() as c:
@@ -408,6 +443,7 @@ class PaperTrader:
                 self._sell(p, px, "retired by the Strategy Lab", cfg_for(self.cfg, self.store, p["symbol"]))
             p["halted"] = RETIRED
             self._save(p)
+            self.lanes.close(name, p["cash"] + p["qty"] * (p["entry_price"] or 0))   # lock in its result
             self.store.event("info", name, "Retired: no longer selected by the Strategy Lab")
 
     def cleanup_known_glitches(self):

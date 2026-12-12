@@ -164,6 +164,49 @@ def equity(days: int = 30):
             "btc": bench(cfg["exchange"], "BTC/USDT", "1h"), "spy": bench(stocks.EXCHANGE, "SPY", "1d")}
 
 
+TESTING_LANES = ("watch", "probation", "experimental", "pinned")
+
+
+def _label(name, meta, sym_of):
+    k, _ = kind_of(name, meta)
+    if k.startswith("exp_"):
+        k = k[4:]
+    for nk in sorted(NICE_NAMES, key=len, reverse=True):
+        if name.startswith(nk + "_") or name.startswith("exp_" + nk + "_"):
+            k = nk
+            break
+    sym = sym_of.get(name, "")
+    return f"{NICE_NAMES.get(k, k)} · {sym.split('/')[0]}"
+
+
+@app.get("/api/lanes")
+def lanes_view():
+    """💰 Passed strategies (the system's real result, with retired results locked in) and 🧪 testing area."""
+    from tb.lanes import PASSED, lane_series, lane_trades
+    meta = auto_meta()
+    pf = store.query("SELECT strategy, symbol, halted FROM portfolio")
+    sym_of, retired = dict(zip(pf.strategy, pf.symbol)), set(pf[pf.halted == 2].strategy)
+
+    def pack(series, top=6, show_retired=True):
+        per = series["per"]
+        ranked = sorted(per, key=lambda k: -abs(per[k][-1] if per[k] else 0))[:top]
+        lines = []
+        for k in ranked:
+            name = _label(k, meta, sym_of)
+            if k in retired and show_retired:
+                name += " (retired, locked in)"
+            lines.append({"name": name, "v": per[k], "last": per[k][-1] if per[k] else 0})
+        return {"t": series["t"], "total": series["total"], "lines": lines, "n": len(per),
+                "live": series["live"], "locked": series["locked"], "active": series["active"],
+                "pnl": round(series["live"] + series["locked"], 2)}
+    passed = pack(lane_series(store, (PASSED,), start_cash=START))
+    n, wins, rets = lane_trades(store, (PASSED,))
+    passed.update(trades=n, wins=wins, avg=(sum(rets) / n) if n else None)
+    testing = pack(lane_series(store, TESTING_LANES, exclude_retired=True, start_cash=START), show_retired=False)
+    demoted = json.loads(store.control("passed_demoted", "{}") or "{}")
+    return {"passed": passed, "testing": testing, "demoted": len(demoted), "guard": cfg.get("passed_guard", {})}
+
+
 @app.get("/api/positions")
 def positions():
     meta = auto_meta()

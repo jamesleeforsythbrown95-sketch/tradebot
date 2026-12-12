@@ -68,6 +68,15 @@ lab:
   clear_fail_gates: 3        # retire straight away if it fails 3+ of the 7 checks...
   clear_fail_holdout: 0.03   # ...or lost more than 3% in the recent (holdout) period, or lost money overall
 
+# 💰 MONEY-SIDE GUARD: a passed strategy leaves the money side (to 'on watch' in the testing area) if,
+# on FINISHED trades, it gives back too much of its profit. What it made until then stays counted.
+passed_guard:
+  enabled: true
+  give_back: 0.40            # gave back 40% of its best profit since joining...
+  min_trades: 5              # ...once it has 5+ finished trades...
+  min_peak: 150              # ...and its best profit reached $150+ (1.5% of $10k)
+  floor: 0.05                # or: down 5% ($500) since joining, at any point
+
 paper:
   starting_cash: 10000       # per strategy "sleeve"
   poll_seconds: 15
