@@ -29,10 +29,12 @@ from .universe import active_symbols, cfg_for
 # Core simulator
 # ---------------------------------------------------------------------------
 def simulate(df: pd.DataFrame, target: pd.Series, cfg: dict, start=0, end=None, cash0=10_000.0, params=None):
-    """Simulate trading `target` positions over df.iloc[start:end]."""
+    """Simulate trading `target` positions over df.iloc[start:end].
+    Profit-taking (config `profit:`, same rules as the paper trader): break-even stop, part/all sold at the
+    take-profit target, trailing stop on the rest. A trade sold in two parts counts as ONE trade."""
     risk, costs = cfg["risk"], cfg["costs"]
     pr = R.profit_rules(cfg, params)
-    tp, arm, trail = pr.get("take_profit"), pr.get("trail_after"), pr.get("trail_pct")
+    tp, frac = pr.get("take_profit"), pr.get("fraction", 0.0)
     fee = costs["fee_rate"]
     o, h, l, c = (df[k].to_numpy() for k in ("open", "high", "low", "close"))
     a = atr(df).to_numpy()
@@ -45,15 +47,27 @@ def simulate(df: pd.DataFrame, target: pd.Series, cfg: dict, start=0, end=None, 
     eq, trades = np.empty(end - start), []
     entry_time = None
     hi, wait_reset = 0.0, False     # best price since entry; after a profit exit, wait for the signal to reset
+    cost0, realized, part_done = 0.0, 0.0, False
 
     def close_pos(i, px, reason):
-        nonlocal cash, qty
+        nonlocal cash, qty, realized
         fill = R.sell_fill(px, costs)
-        proceeds = qty * fill
-        cash += proceeds - proceeds * fee
+        proceeds = qty * fill * (1 - fee)
+        cash += proceeds
         trades.append({"entry_time": str(entry_time), "exit_time": str(df.index[i]), "entry": entry,
-                       "exit": fill, "pnl_pct": (fill * (1 - fee)) / (entry * (1 + fee)) - 1, "reason": reason})
-        qty = 0.0
+                       "exit": fill, "pnl_pct": (realized + proceeds) / cost0 - 1 if cost0 else 0.0,
+                       "reason": reason, "partial_taken": part_done})
+        qty, realized = 0.0, 0.0
+
+    def sell_part(i, px, share):
+        nonlocal cash, qty, realized, part_done
+        fill = R.sell_fill(px, costs)
+        q = qty * share
+        proceeds = q * fill * (1 - fee)
+        cash += proceeds
+        realized += proceeds
+        qty -= q
+        part_done = True
 
     for k, i in enumerate(range(start, end)):
         if days[i] != day:
@@ -76,18 +90,23 @@ def simulate(df: pd.DataFrame, target: pd.Series, cfg: dict, start=0, end=None, 
                             cost = cash
                         cash -= cost
                         qty, stop, entry, entry_time = q, st, fill, df.index[i]
-                        hi = fill
-            # 2) protective stop inside the bar (trailing stop uses the best price of EARLIER bars)
-            trailing = False
-            if qty > 0 and arm and trail and hi >= entry * (1 + arm) and hi * (1 - trail) > stop:
-                stop, trailing = hi * (1 - trail), True
-            if qty > 0 and l[i] <= stop:
-                close_pos(i, min(o[i], stop), "trailing_stop" if trailing or stop > entry else "stop")
-                wait_reset = wait_reset or trailing or stop > entry
-            # 3) take-profit inside the bar (checked after the stop: the conservative order)
-            if qty > 0 and tp and h[i] >= entry * (1 + tp):
-                close_pos(i, max(o[i], entry * (1 + tp)), "take_profit")
-                wait_reset = True
+                        hi, cost0, realized, part_done = fill, cost, 0.0, False
+            # 2) stop inside the bar: break-even / trailing level from the best price of EARLIER bars
+            if qty > 0:
+                stop = R.profit_stop(entry, hi, stop, a[i - 1], pr, fee)
+                if l[i] <= stop:
+                    locked = stop > entry
+                    close_pos(i, min(o[i], stop), "trailing_stop" if locked else "stop")
+                    wait_reset = wait_reset or locked
+            # 3) take-profit target inside the bar (after the stop check: the conservative order)
+            if qty > 0 and tp and frac > 0 and not part_done and h[i] >= entry * (1 + tp):
+                px = max(o[i], entry * (1 + tp))
+                if frac >= 1:
+                    part_done = True
+                    close_pos(i, px, "take_profit")
+                    wait_reset = True
+                else:
+                    sell_part(i, px, frac)
             if qty > 0:
                 hi = max(hi, h[i])
         equity = cash + qty * c[i]
@@ -238,6 +257,7 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, m
             r["symbol"] = sym
             r["slippage_bps"] = ccfg["costs"]["slippage_bps"]
             r["gates_failed"] = sum(not v for v in r["verdict"]["checks"].values())
+            r = _compare_profit_modes(r, df, strat, ccfg, tf, stocks)
             results.append(r)
             o = r["out_of_sample"]
             print(f"      OOS {o['total_return']:+.1%}  sharpe {o['sharpe']:.2f}  maxDD {o['max_drawdown']:.1%}"
@@ -261,6 +281,41 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, m
     store.event("info", "lab", f"{'Stock' if stocks else 'Crypto'} Lab finished: {len(results)} tests on {len(symbols) - len(skipped)} coins, "
                                f"{n_pass} passed. {len(deploy)} sent to paper trading.")
     return path, results
+
+
+def _compare_profit_modes(r, df, strat, ccfg, tf, stocks):
+    """For contenders only (passed, or one gate short): also test selling ALL at the target ('full')
+    and selling NONE, trailing only ('run'). Switch only if clearly better out-of-sample AND not worse
+    on the holdout AND it doesn't fail more gates: avoids chasing lucky test results."""
+    pr = ccfg.get("profit") or {}
+    base_mode = pr.get("mode", "half")
+    r["profit_mode"] = base_mode
+    if not pr.get("lab_compare") or not pr.get("take_profit") or r["gates_failed"] > 1:
+        return r
+    best, notes = r, {base_mode: r["out_of_sample"]["sharpe"]}
+    for mode in ("half", "full", "run"):
+        if mode == base_mode:
+            continue
+        vcfg = {**ccfg, "profit": {**pr, "mode": mode}}
+        try:
+            from .strategies import STOCK_PARAM_GRID
+            v = (walk_forward(df, strat, vcfg, tf, train_bars=504, test_bars=63, per_year=252,
+                              grid=STOCK_PARAM_GRID[strat])
+                 if stocks else walk_forward(df, strat, vcfg, tf))
+        except Exception:                                            # noqa: BLE001
+            continue
+        v["symbol"], v["slippage_bps"] = r["symbol"], r["slippage_bps"]
+        v["gates_failed"] = sum(not x for x in v["verdict"]["checks"].values())
+        notes[mode] = v["out_of_sample"]["sharpe"]
+        if (v["out_of_sample"]["sharpe"] >= best["out_of_sample"]["sharpe"] + pr.get("lab_min_gain", 0.2)
+                and v["holdout"]["total_return"] >= best["holdout"]["total_return"]
+                and v["gates_failed"] <= best["gates_failed"]):
+            v["profit_mode"] = mode
+            best = v
+    best["profit_compare"] = notes
+    if best is not r:
+        print(f"      profit-taking: '{best['profit_mode']}' clearly better than '{base_mode}' {notes}")
+    return best
 
 
 def stock_cfg(cfg):
@@ -299,8 +354,12 @@ def choose_paper(results, cfg):
     lab = cfg.get("lab", {})
     def entry(r, status):
         base = r["symbol"].split("/")[0]
+        params = dict(r["recommended_params"])
+        if r.get("profit_mode") and r["profit_mode"] != (cfg.get("profit") or {}).get("mode", "half"):
+            params["profit_mode"] = r["profit_mode"]              # the Lab picked a different profit-taking style
         return {"name": f"{r['strategy']}_{base}".lower(), "strategy": r["strategy"], "symbol": r["symbol"],
-                "timeframe": r["timeframe"], "params": r["recommended_params"], "status": status,
+                "timeframe": r["timeframe"], "params": params, "status": status,
+                "profit_mode": r.get("profit_mode"),
                 "oos_sharpe": r["out_of_sample"]["sharpe"], "oos_return": r["out_of_sample"]["total_return"],
                 "oos_max_dd": r["out_of_sample"]["max_drawdown"],
                 "oos_trades_per_year": round(r["out_of_sample"]["trades"] / max(len(r["windows"]) * 90 / 365, 0.25), 1)}

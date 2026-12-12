@@ -31,27 +31,41 @@ def sell_fill(price: float, costs: dict) -> float:
     return price * (1 - costs["slippage_bps"] / 10_000)
 
 
+
+PROFIT_MODES = {"half": 0.5, "full": 1.0, "run": 0.0}   # share of the position sold at the take-profit target
+
+
 def profit_rules(cfg: dict, params: dict | None = None) -> dict:
-    """Profit-taking settings for a strategy: config `profit:` block, unless the strategy
-    opts out with params {"profit_exits": false} (used for 'hold' comparison experiments)."""
-    if params and params.get("profit_exits") is False:
+    """Profit-taking settings for one strategy.
+    Base settings come from config `profit:`. The Lab may pick a mode per strategy
+    (params["profit_mode"]: half | full | run). params {"profit_exits": false} switches it all off
+    (used for 'hold' comparison experiments)."""
+    params = params or {}
+    if params.get("profit_exits") is False:
         return {}
-    return cfg.get("profit") or {}
+    pr = dict(cfg.get("profit") or {})
+    if not pr:
+        return {}
+    mode = params.get("profit_mode") or pr.get("mode", "half")
+    pr["mode"] = mode
+    pr["fraction"] = PROFIT_MODES.get(mode, 0.5) if pr.get("take_profit") else 0.0
+    return pr
 
 
-def profit_exit(entry: float, high: float, price: float, stop: float, pr: dict):
-    """Lock in wins. Returns (reason or None, new_stop).
-    - take_profit: sell everything once price is take_profit above entry (e.g. +8%).
-    - trailing: once the best price since entry is trail_after above entry, the stop follows
-      trail_pct below that best price (never moves down)."""
-    if not pr or entry <= 0:
-        return None, stop
-    tp = pr.get("take_profit")
-    if tp and price >= entry * (1 + tp):
-        return f"🎯 take-profit: up {price / entry - 1:+.1%} (target +{tp:.0%})", stop
-    arm, trail = pr.get("trail_after"), pr.get("trail_pct")
-    if arm and trail and high >= entry * (1 + arm):
-        stop = max(stop, high * (1 - trail))
-        if price <= stop:
-            return f"🔒 trailing stop: fell {trail:.0%} from its best ({high:.6g}), locked in {price / entry - 1:+.1%}", stop
-    return None, stop
+def profit_stop(entry: float, best: float, stop: float, atr_value: float, pr: dict, fee: float = 0.0) -> float:
+    """Where the stop should be now, given the best price since entry. Never moves down.
+    Stage 1: normal safety stop.
+    Stage 2 (best >= +breakeven_at): stop moves to break-even (entry + fees): the trade can't lose.
+    Stage 3 (best >= +trail_after): trailing stop below the best price; the gap is the larger of
+             trail_pct and trail_atr_mult x ATR (so jumpy coins get more room)."""
+    if not pr or entry <= 0 or best <= 0:
+        return stop
+    be = pr.get("breakeven_at")
+    if be and best >= entry * (1 + be):
+        stop = max(stop, entry * (1 + 2 * fee))
+    arm = pr.get("trail_after")
+    if arm and best >= entry * (1 + arm):
+        gap = max(pr.get("trail_pct") or 0.0, (pr.get("trail_atr_mult") or 0.0) * (atr_value or 0.0) / best)
+        if gap > 0:
+            stop = max(stop, best * (1 - gap))
+    return stop

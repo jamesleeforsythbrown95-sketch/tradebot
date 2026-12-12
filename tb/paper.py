@@ -213,9 +213,13 @@ class PaperTrader:
         qty = min(qty, p["cash"] / (fill * (1 + fee)))
         fee_amt = qty * fill * fee
         p["cash"] -= qty * fill + fee_amt
-        p.update(qty=qty, entry_price=fill, stop=stop, high_price=fill)
+        p.update(qty=qty, entry_price=fill, stop=stop, high_price=fill, partial_done=0)
         pr = R.profit_rules(cfg, self._params)
-        extra = f" · sells at {_px(fill * (1 + pr['take_profit']))} (+{pr['take_profit']:.0%})" if pr.get("take_profit") else ""
+        share = {"half": "half", "full": "all"}.get(pr.get("mode"), "")
+        extra = (f" · sells {share} at {_px(fill * (1 + pr['take_profit']))} (+{pr['take_profit']:.0%})"
+                 if pr.get("fraction") and pr.get("take_profit") else "")
+        if pr.get("breakeven_at"):
+            extra += f" · no-loss stop from +{pr['breakeven_at']:.0%}"
         self._fill(p, "buy", qty, fill, fee_amt, f"signal, safety stop {_px(stop)}{extra}")
 
     def _sell(self, p, price, reason, cfg):
@@ -224,7 +228,18 @@ class PaperTrader:
         fee_amt = proceeds * cfg["costs"]["fee_rate"]
         p["cash"] += proceeds - fee_amt
         self._fill(p, "sell", p["qty"], fill, fee_amt, reason)
-        p.update(qty=0.0, entry_price=0.0, stop=0.0, high_price=0.0)
+        p.update(qty=0.0, entry_price=0.0, stop=0.0, high_price=0.0, partial_done=0)
+
+    def _sell_part(self, p, price, share, reason, cfg):
+        """Sell part of the position (profit-taking); the rest stays open with the same entry price."""
+        fill = R.sell_fill(price, cfg["costs"])
+        q = p["qty"] * share
+        proceeds = q * fill
+        fee_amt = proceeds * cfg["costs"]["fee_rate"]
+        p["cash"] += proceeds - fee_amt
+        self._fill(p, "sell", q, fill, fee_amt, reason)
+        p["qty"] -= q
+        p["partial_done"] = 1
 
     def step(self, s, now=None):
         now = now or now_ms()
@@ -291,23 +306,48 @@ class PaperTrader:
             else:
                 self._sell(p, price, f"📅 stepping aside before {ev[1]}", cfg)
         elif p["qty"] > 0 and price <= p["stop"]:
-            locked = p["stop"] > p["entry_price"]
-            self._sell(p, price, "🔒 trailing stop hit (profit locked in)" if locked else "stop-loss hit", cfg)
+            fee = cfg["costs"]["fee_rate"]
+            if p["stop"] > p["entry_price"] * (1 + 2 * fee) * 1.0001:
+                why = "🔒 trailing stop hit (profit locked in)"
+            elif p["stop"] >= p["entry_price"]:
+                why = "🛡️ break-even stop hit (no loss)"
+            else:
+                why = "stop-loss hit"
+            locked = p["stop"] >= p["entry_price"]
+            self._sell(p, price, why, cfg)
             if locked:
                 p["wait_reset"] = 1      # don't jump straight back in: wait for a fresh buy signal
         elif p["qty"] > 0:
-            # 1b) lock in wins: take-profit target and trailing stop
-            p["high_price"] = max(p.get("high_price") or 0.0, price, p["entry_price"])
-            reason, new_stop = R.profit_exit(p["entry_price"], p["high_price"], price, p["stop"],
-                                             R.profit_rules(cfg, self._params))
-            if new_stop > p["stop"] and p["stop"] <= p["entry_price"] < new_stop:
-                msg = f"🔒 {s['name']} is up enough to start a trailing stop at {_px(new_stop)}: this trade can't turn into a loss now"
-                self.store.event("risk", s["name"], msg)
-                alerts.send(msg)
+            # 1b) lock in wins: break-even stop, part sold at the target, trailing stop on the rest
+            pr = R.profit_rules(cfg, self._params)
+            fee = cfg["costs"]["fee_rate"]
+            entry, old = p["entry_price"], p["stop"]
+            be_level = entry * (1 + 2 * fee)
+            p["high_price"] = max(p.get("high_price") or 0.0, price, entry)
+            new_stop = R.profit_stop(entry, p["high_price"], old, float(atr(df).iloc[-1]), pr, fee)
+            if new_stop > old:
+                if old < entry <= new_stop <= be_level * 1.0001:
+                    msg = f"🛡️ {s['name']} is up {p['high_price'] / entry - 1:+.1%}: stop moved to break-even, this trade can't lose now"
+                elif old <= be_level * 1.0001 < new_stop:
+                    msg = (f"🔒 {s['name']} trailing stop started at {_px(new_stop)} "
+                           f"(locks in {new_stop / entry - 1:+.1%}); it follows the price up")
+                else:
+                    msg = None
+                if msg:
+                    self.store.event("risk", s["name"], msg)
+                    alerts.send(msg)
             p["stop"] = new_stop
-            if reason:
-                self._sell(p, price, reason, cfg)
-                p["wait_reset"] = 1      # don't jump straight back in: wait for a fresh buy signal
+            tp, frac = pr.get("take_profit"), pr.get("fraction", 0.0)
+            if price <= p["stop"]:
+                self._sell(p, price, "🔒 trailing stop hit (profit locked in)", cfg)
+                p["wait_reset"] = 1
+            elif tp and frac > 0 and not p.get("partial_done") and price >= entry * (1 + tp):
+                if frac >= 1:
+                    self._sell(p, price, f"🎯 take-profit: up {price / entry - 1:+.1%} (target +{tp:.0%})", cfg)
+                    p["wait_reset"] = 1  # don't jump straight back in: wait for a fresh buy signal
+                else:
+                    self._sell_part(p, price, frac, f"🎯 took profit on {frac:.0%}: up {price / entry - 1:+.1%}. "
+                                                    f"The rest rides a trailing stop (now {_px(p['stop'])})", cfg)
         if p["halted"] == ACTIVE and R.drawdown_breached(p["cash"] + p["qty"] * price, p["peak_equity"], cfg["risk"]):
             if p["qty"] > 0:
                 self._sell(p, price, "max drawdown - strategy halted", cfg)

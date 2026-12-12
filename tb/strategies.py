@@ -190,7 +190,8 @@ def regime_filter(df, kind):
 def make_target(name, df, params):
     p = dict(params or {})
     regime = p.pop("regime", None)
-    p.pop("profit_exits", None)                          # profit-taking option, not a strategy parameter
+    p.pop("profit_exits", None)                          # profit-taking options, not strategy parameters
+    p.pop("profit_mode", None)
     t = REGISTRY[name](df, **p)
     if regime:
         ok = regime_filter(df, regime).fillna(False)

@@ -43,10 +43,17 @@ risk:
   btc_crash_guard: 0.05      # no new entries anywhere if BTC fell 5%+ in the last 24h
 
 # PROFIT-TAKING (used by the Lab's backtests AND the paper trader, so tests match live trading)
+# Stage 1: normal safety stop. Stage 2: at +3% the stop moves to break-even (can't lose).
+# Stage 3: from +5% a trailing stop follows the best price. At +8% part of the position is sold.
 profit:
-  take_profit: 0.08          # sell the whole position once it's up 8%
-  trail_after: 0.04          # once a trade has been up 4%, start a trailing stop...
-  trail_pct: 0.03            # ...that sells if price falls 3% from its best since entry
+  mode: half                 # default share sold at the target: half | full (sell all) | run (sell none, trail only)
+  take_profit: 0.08          # the +8% target
+  breakeven_at: 0.03         # stop to break-even once a trade has been up 3%
+  trail_after: 0.05          # trailing stop starts once a trade has been up 5%...
+  trail_pct: 0.03            # ...at least 3% below the best price...
+  trail_atr_mult: 2.0        # ...or 2x the coin's normal hourly/daily move (ATR) if bigger, so jumpy coins get room
+  lab_compare: true          # the Lab also tests 'full' and 'run' per strategy and picks one only if clearly better
+  lab_min_gain: 0.2          # ...'clearly' = out-of-sample Sharpe at least this much higher, holdout not worse
   # after a profit exit, the strategy waits for a fresh buy signal before buying again
 
 lab:

@@ -59,7 +59,8 @@ class Store:
             # fast per-strategy lookups (report, scoreboard, auditor got slow as history grew)
             c.execute("CREATE INDEX IF NOT EXISTS idx_equity_strategy_ts ON equity(strategy, ts)")
             cols = {r[1] for r in c.execute("PRAGMA table_info(portfolio)")}
-            for col, typ in (("high_price", "REAL DEFAULT 0"), ("wait_reset", "INTEGER DEFAULT 0")):
+            for col, typ in (("high_price", "REAL DEFAULT 0"), ("wait_reset", "INTEGER DEFAULT 0"),
+                             ("partial_done", "INTEGER DEFAULT 0")):
                 if col not in cols:                       # added for profit-taking (Dec 2026)
                     c.execute(f"ALTER TABLE portfolio ADD COLUMN {col} {typ}")
 

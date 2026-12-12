@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from .storage import Store, now_ms
 from .strategies import NICE_NAMES
+from .trades import round_trips
 
 DAY = 86_400_000
 STATUS = {0: "active", 1: "HALTED", 2: "retired"}
@@ -57,7 +58,7 @@ def gather(store: Store, cfg: dict, hours: int = 24) -> dict:
         px = _price(store, cfg, r.symbol, r.entry_price or 0)
         eq = r.cash + r.qty * px
         f = fills[fills.strategy == r.strategy]
-        buys, sells = f[f.side == "buy"].price.tolist(), f[f.side == "sell"].price.tolist()
+        trade_rets = round_trips(f)
         meta = auto.get(r.strategy, {})
         key = meta.get("strategy") or r.strategy.rsplit("_", 1)[0]
         strats.append({"name": r.strategy, "kind": NICE_NAMES.get(key, key), "coin": r.symbol.split("/")[0],
@@ -65,7 +66,7 @@ def gather(store: Store, cfg: dict, hours: int = 24) -> dict:
                        "params": meta.get("params"), "equity": eq, "pnl": eq - start,
                        "pnl_period": eq - then.get(r.strategy, start), "holding": r.qty > 0,
                        "entry": r.entry_price, "price": px, "stop": r.stop,
-                       "trades": len(sells), "wins": sum(s > b for b, s in zip(buys, sells)),
+                       "trades": len(trade_rets), "wins": sum(t > 0 for t in trade_rets),
                        "trades_period": int((f.ts >= since).sum())})
 
     recent = fills[fills.ts >= since]

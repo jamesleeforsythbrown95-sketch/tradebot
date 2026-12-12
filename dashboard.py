@@ -8,6 +8,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from tb.trades import round_trips
 from tb.config import load_config
 from tb.storage import Store, now_ms
 from tb.strategies import DESCRIPTIONS, NICE_NAMES
@@ -444,7 +445,7 @@ def strategies():
             .map(lambda v: f"color: {GREEN}" if isinstance(v, float) and v > 0 else f"color: {RED}" if isinstance(v, float) and v < 0 else "",
                  subset=["P&L $", "P&L %"]), width="stretch", hide_index=True)
     st.divider()
-    fills = store.query("SELECT strategy, side, price FROM fills ORDER BY id")
+    fills = store.query("SELECT strategy, side, price, qty, fee FROM fills ORDER BY id")
     show_retired = st.toggle("Show retired strategies", value=False)
     for r in pf.sort_values("pnl", ascending=False).itertuples():
         if r.halted == 2 and not show_retired:
@@ -456,8 +457,8 @@ def strategies():
         elif r.halted == 2:
             label, kind = "Retired", "grey"
         f = fills[fills.strategy == r.strategy]
-        buys, sells = f[f.side == "buy"].price.tolist(), f[f.side == "sell"].price.tolist()
-        wins = sum(s > b for b, s in zip(buys, sells))
+        trade_rets = round_trips(f)
+        sells, wins = trade_rets, sum(t > 0 for t in trade_rets)
         st.markdown(f"""<div class="card">
           <span class="big">{NICE_NAMES.get(key, key)} · {r.symbol.split('/')[0]}</span> &nbsp;{badge(label, kind)}
           &nbsp;{badge(money(r.pnl) + f" ({r.pnl / START:+.1%})", 'green' if r.pnl >= 0 else 'red')}

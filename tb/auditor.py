@@ -9,6 +9,7 @@ import json
 import os
 from datetime import datetime, timezone
 
+from .trades import round_trips
 from . import alerts
 from .backtest import load_blocklist
 from .storage import Store, now_ms
@@ -33,7 +34,7 @@ def audit(store: Store, cfg) -> dict:
     start = float(cfg["paper"]["starting_cash"])
     auto = _auto(cfg)
     pf = store.query("SELECT * FROM portfolio WHERE halted != 2")
-    fills = store.query("SELECT strategy, ts, side, price FROM fills ORDER BY id")
+    fills = store.query("SELECT strategy, ts, side, price, qty, fee FROM fills ORDER BY id")
     rows, demote = [], []
     for p in pf.itertuples():
         meta = auto.get(p.strategy)
@@ -46,9 +47,9 @@ def audit(store: Store, cfg) -> dict:
         live_ret = eq.equity.iloc[-1] / start - 1
         live_dd = float((eq.equity / eq.equity.cummax() - 1).min())
         f = fills[fills.strategy == p.strategy]
-        buys, sells = f[f.side == "buy"].price.tolist(), f[f.side == "sell"].price.tolist()
-        n = len(sells)
-        wins = sum(s > b for b, s in zip(buys, sells))
+        trade_rets = round_trips(f)
+        n = len(trade_rets)
+        wins = sum(t > 0 for t in trade_rets)
         exp_dd = meta.get("oos_max_dd") or -0.2
         exp_trades = (meta.get("oos_trades_per_year") or 0) * days / 365
         reason, verdict = None, "on track"

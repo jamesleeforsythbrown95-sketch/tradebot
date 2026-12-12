@@ -16,6 +16,7 @@ import pandas as pd
 from .stocks import exchange_for
 from .storage import Store
 from .strategies import NICE_NAMES
+from .trades import round_trips
 
 STATUS = {0: "active", 1: "halted", 2: "retired"}
 
@@ -61,8 +62,7 @@ def scoreboard(store: Store, cfg, include_retired=False) -> pd.DataFrame:
         curve = store.query("SELECT equity FROM equity WHERE strategy=? ORDER BY ts", (p.strategy,)).equity
         dd = float((curve / curve.cummax() - 1).min()) if len(curve) else 0.0
         f = fills[fills.strategy == p.strategy]
-        buys, sells = f[f.side == "buy"].price.tolist(), f[f.side == "sell"].price.tolist()
-        trade_rets = [s / b - 1 for b, s in zip(buys, sells)]
+        trade_rets = round_trips(f)
         m = meta.get(p.strategy, {})
         key = m.get("strategy") or p.strategy.rsplit("_", 1)[0]
         rows.append({
