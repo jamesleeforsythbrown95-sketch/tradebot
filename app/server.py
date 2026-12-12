@@ -151,8 +151,7 @@ def equity(days: int = 30):
         ranked = sorted(cols, key=lambda c: -abs(pnl_each[c].iloc[-1]))[:6]
         out = []
         for c in ranked:
-            k, _ = kind_of(c, meta)
-            out.append({"name": f"{NICE_NAMES.get(k, k)} · {sym[c].split('/')[0]}", "v": pnl_each[c].round(2).tolist(),
+            out.append({"name": _label(c, meta, sym), "v": pnl_each[c].round(2).tolist(),
                         "last": round(float(pnl_each[c].iloc[-1]), 2)})
         return out
     return {"t": [int(x) for x in wide.index], "pnl": pnl.round(2).tolist(),
@@ -176,7 +175,8 @@ def _label(name, meta, sym_of):
             k = nk
             break
     sym = sym_of.get(name, "")
-    return f"{NICE_NAMES.get(k, k)} · {sym.split('/')[0]}"
+    extra = " (no profit-taking)" if name.endswith("_hold") else ""
+    return f"{NICE_NAMES.get(k, k)}{extra} · {sym.split('/')[0]}"
 
 
 @app.get("/api/lanes")
