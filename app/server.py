@@ -326,6 +326,12 @@ def action(name: str):
         from tb import alerts
         from tb.report import daily_summary
         return {"sent": alerts.send(daily_summary(store, cfg))}
+    elif name == "publish":
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from tb.publish import publish_report
+        day = datetime.now(ZoneInfo(cfg.get("alerts", {}).get("timezone", "UTC"))).strftime("%Y-%m-%d")
+        return {"result": publish_report(store, cfg, day)}
     else:
         raise HTTPException(404)
     return {"ok": True}

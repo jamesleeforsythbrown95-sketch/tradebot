@@ -166,6 +166,7 @@ input{width:100%;padding:15px;border-radius:14px;border:1px solid var(--line);ba
         <button class="btn blue" onclick="copyReport()">Copy report</button>
         <textarea id="reptxt" readonly style="width:100%;height:0;opacity:0;position:absolute;left:-9999px"></textarea>
         <button class="btn" onclick="act('summary','Sent to Telegram')">Send daily summary to Telegram</button>
+        <button class="btn" style="margin-top:10px" onclick="act('publish','')">Send report to Claude now</button>
       </div>
       <h2>📜 Activity</h2><div class="card list" id="activity"></div>
       <div class="card"><a href="#" id="classic" class="muted">Open the classic (detailed) dashboard →</a></div>
@@ -342,9 +343,12 @@ function renderLab(){const l=(data.lab||{})[labm];if(!l){$("#lab").innerHTML="<d
    <div class="muted small">${pct(t.ret,1)} vs holding ${pct(t.hold,1)} · worst fall ${pct(t.dd,1)} · ${t.trades} trades${t.failed.length?" · missed: "+t.failed.join(", ").replaceAll("_"," "):""}</div></div></div>`).join("")}</div>`}
 
 async function toggleKill(){const on=!data.s.kill;if(on&&!confirm("Stop all trading and sell every open position?"))return;await post("kill",{on});toast(on?"Kill switch ON":"Trading resumed");loadMore()}
-async function act(n,msg){try{const r=await post("action/"+n);toast(n==="summary"&&!r.sent?"Telegram not set up":msg)}catch(e){toast("Failed")}}
-async function prepReport(){data.rep=null;data.rep=await api("report?hours="+rh)}
-function copyReport(){const t=data.rep;if(!t){toast("Preparing… tap again in a second");prepReport();return}
+async function act(n,msg){try{const r=await post("action/"+n);toast(n==="publish"?(r.result==="sent"?"Sent: Claude will see it in the next review":r.result==="not set up"?"Not set up yet: add REPORTS_REPO and REPORTS_TOKEN to .env":r.result):n==="summary"&&!r.sent?"Telegram not set up":msg)}catch(e){toast("Failed")}}
+let repP=null;
+function prepReport(){data.rep=null;const want=rh;
+  repP=api("report?hours="+rh).then(t=>{if(want!==rh)return;data.rep=t;repP=null;if(data.repWait){data.repWait=false;toast("Report ready: tap Copy report")}})
+    .catch(()=>{repP=null;toast("Report didn't load, check your connection and try again")});return repP}
+function copyReport(){const t=data.rep;if(!t){data.repWait=true;toast("Preparing the report… I'll tell you when it's ready");if(!repP)prepReport();return}
   const ta=$("#reptxt");ta.value=t;ta.style.position="static";ta.style.height="1px";ta.select();ta.setSelectionRange(0,t.length);
   let ok=false;try{ok=document.execCommand("copy")}catch(e){}
   ta.style.position="absolute";ta.style.height="0";

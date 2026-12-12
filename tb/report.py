@@ -289,7 +289,7 @@ def daily_summary(store: Store, cfg: dict) -> str:
         lab = d["lab"] or {}
         npass = sum(r["verdict"]["promote_to_paper"] for r in lab.get("results", []))
         L.append(f"🧪 Last Lab run: {_t(d['lab_mtime'] * 1000, fmt='%d %b')} · {npass} passed")
-    L += ["", "Want a deeper look? Dashboard → 📋 Report & Help → copy the report into Claude."]
+    L += ["", "Claude reviews the full report each morning (if the report courier is set up)."]
     return "\n".join(L)
 
 
@@ -306,3 +306,5 @@ def maybe_send_daily(store: Store, cfg: dict):
         store.set_control("daily_summary_sent", today)
         if alerts.send(daily_summary(store, cfg)):
             store.event("info", "alerts", "Daily summary sent to Telegram")
+        from .publish import publish_report
+        publish_report(store, cfg, today)          # full report -> private GitHub repo for Claude's daily review

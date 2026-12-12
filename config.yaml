@@ -120,8 +120,8 @@ analyst:
 
 alerts:
   daily_summary: true        # morning recap on Telegram
-  daily_summary_hour: 8      # local time
-  timezone: Pacific/Auckland
+  daily_summary_hour: 7      # local time (full report goes to GitHub at the same time)
+  timezone: Australia/Perth
 
 recorder:
   poll_seconds: 10
