@@ -22,6 +22,15 @@ from . import correlation, events
 from . import stocks as stocks_mod
 
 HISTORY_BARS = 600
+
+
+def shadow_kind(blocked_by: str) -> str:
+    """'limit' = blocked only because the paper PORTFOLIO was full / doubled up (open-trade cap, one
+    strategy per coin, trades that move together). Says nothing about the strategy itself, so these
+    shadow trades count toward the strategy's own record. 'rule' = a deliberate safety rule (news,
+    crash guard) that would apply with real money too: tracked, but not counted."""
+    b = blocked_by or ""
+    return "limit" if ("open trades (max" in b or "one strategy per coin" in b or "move together" in b) else "rule"
 ACTIVE, HALTED, RETIRED = 0, 1, 2
 
 
@@ -148,8 +157,8 @@ class PaperTrader:
     # don't create shadows: those are deliberate stops, not missed opportunities.
     def _shadow_open(self, name):
         with self.store.conn() as c:
-            return c.execute("SELECT id, entry_price, stop FROM shadow WHERE strategy=? AND exit_ts IS NULL",
-                             (name,)).fetchone()
+            return c.execute("SELECT id, entry_price, stop, high, part_done, part_ret FROM shadow "
+                             "WHERE strategy=? AND exit_ts IS NULL", (name,)).fetchone()
 
     def _shadow_start(self, s, price, atr_value, cfg, blocked_by):
         if self._shadow_open(s["name"]):
@@ -157,8 +166,8 @@ class PaperTrader:
         fill = R.buy_fill(price, cfg["costs"])
         _, stop = R.position_size(10_000, fill, atr_value, cfg["risk"])
         with self.store.conn() as c:
-            c.execute("INSERT INTO shadow(strategy,symbol,entry_ts,entry_price,stop,blocked_by) VALUES(?,?,?,?,?,?)",
-                      (s["name"], s["symbol"], now_ms(), fill, stop, blocked_by))
+            c.execute("INSERT INTO shadow(strategy,symbol,entry_ts,entry_price,stop,blocked_by,high,kind) VALUES(?,?,?,?,?,?,?,?)",
+                      (s["name"], s["symbol"], now_ms(), fill, stop, blocked_by, fill, shadow_kind(blocked_by)))
 
     def _shadow_close(self, name, price, reason, cfg):
         sh = self._shadow_open(name)
@@ -167,10 +176,35 @@ class PaperTrader:
         fee = cfg["costs"]["fee_rate"]
         exit_px = R.sell_fill(price, cfg["costs"])
         ret = exit_px * (1 - fee) / (sh[1] * (1 + fee)) - 1
+        if sh[4] and sh[5] is not None:                          # half was 'sold' earlier at the target
+            frac = R.profit_rules(cfg, getattr(self, "_params", None)).get("fraction", 0.5) or 0.5
+            ret = frac * sh[5] + (1 - frac) * ret
         with self.store.conn() as c:
             c.execute("UPDATE shadow SET exit_ts=?, exit_price=?, exit_reason=?, ret=? WHERE id=?",
                       (now_ms(), exit_px, reason, ret, sh[0]))
         self.store.event("info", name, f"👻 Shadow trade closed ({reason}): would have made {ret:+.2%}")
+
+    def _shadow_manage(self, s, sh, price, atr_value, cfg):
+        sid, entry, stop, high, part_done, _ = sh
+        pr = R.profit_rules(cfg, self._params)
+        fee = cfg["costs"]["fee_rate"]
+        if price <= stop:
+            self._shadow_close(s["name"], price, "trailing stop" if stop > entry else "safety stop", cfg)
+            return
+        high = max(high or entry, price)
+        new_stop = R.profit_stop(entry, high, stop, atr_value, pr, fee)
+        tp, frac = pr.get("take_profit"), pr.get("fraction", 0.0)
+        with self.store.conn() as c:
+            c.execute("UPDATE shadow SET high=?, stop=? WHERE id=?", (high, new_stop, sid))
+        if price <= new_stop:
+            self._shadow_close(s["name"], price, "trailing stop", cfg)
+        elif tp and frac > 0 and not part_done and price >= entry * (1 + tp):
+            if frac >= 1:
+                self._shadow_close(s["name"], price, "take-profit", cfg)
+            else:
+                part = R.sell_fill(price, cfg["costs"]) * (1 - fee) / (entry * (1 + fee)) - 1
+                with self.store.conn() as c:
+                    c.execute("UPDATE shadow SET part_done=1, part_ret=? WHERE id=?", (part, sid))
 
     # -- portfolio-wide risk ----------------------------------------------------
     def _book(self):
@@ -316,10 +350,10 @@ class PaperTrader:
         p["peak_equity"] = max(p["peak_equity"], equity)
         killed = self.store.control("kill_switch", "0") == "1"
 
-        # shadow safety stop
+        # shadow trade: same exits as a real trade (safety stop, break-even, part sold at target, trailing)
         sh = self._shadow_open(s["name"])
-        if sh and price <= sh[2]:
-            self._shadow_close(s["name"], price, "safety stop", cfg)
+        if sh:
+            self._shadow_manage(s, sh, price, float(atr(df).iloc[-1]), cfg)
 
         # 1) hard exits
         earn = events.exit_before_earnings(self.store, self.cfg, sym, now) if stock and p["qty"] > 0 else None

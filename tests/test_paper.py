@@ -78,3 +78,32 @@ def test_twin_can_share_coin(trader):
     b = run("fear_bounce", "exp_fear_bounce_btc_hold", "experimental", {"profit_exits": False})
     assert at(a, px)["qty"] > 0
     assert at(b, px)["qty"] > 0
+
+
+def test_shadow_uses_profit_rules_and_counts_portfolio_full(trader, store, monkeypatch):
+    """A trade blocked only because the portfolio was full is tracked with the same exits and counts
+    toward the strategy's own record."""
+    pt, run, at, px, sig, _ = trader
+    s = run("breakout", "full_one")
+    monkeypatch.setattr(paper.PaperTrader, "_portfolio_veto",
+                        lambda self, *a, **k: "portfolio already has 12 open trades (max 12)")
+    p = at(s, px)
+    assert p["qty"] == 0
+    sh = store.query("SELECT * FROM shadow WHERE strategy='full_one'")
+    assert len(sh) == 1 and sh.kind[0] == "limit"
+    e = sh.entry_price[0]
+    for m in (1.04, 1.09, 1.15, 1.20, 1.12):
+        at(s, e * m)
+    sh = store.query("SELECT * FROM shadow WHERE strategy='full_one'")
+    assert sh.exit_ts.notna()[0] and sh.part_done[0] == 1 and sh.ret[0] > 0.08
+    from tb.scoreboard import scoreboard
+    row = scoreboard(store, pt.cfg).set_index("name").loc["full_one"]
+    assert row["Record trades"] == 1 and row["Trades"] == 0
+
+
+def test_rule_blocks_not_counted(trader, store, monkeypatch):
+    pt, run, at, px, sig, _ = trader
+    s = run("breakout", "news_one")
+    monkeypatch.setattr(paper.PaperTrader, "_portfolio_veto", lambda self, *a, **k: "📅 big US news (CPI): no new trades")
+    at(s, px)
+    assert store.query("SELECT kind FROM shadow WHERE strategy='news_one'").kind[0] == "rule"

@@ -50,7 +50,9 @@ def scoreboard(store: Store, cfg, include_retired=False) -> pd.DataFrame:
     meta = _meta(cfg)
     pf = store.query("SELECT * FROM portfolio")
     fills = store.query("SELECT strategy, ts, side, price, fee, qty FROM fills ORDER BY id")
-    shadows = store.query("SELECT strategy, ret, exit_ts FROM shadow")
+    shadows = store.query("SELECT strategy, ret, exit_ts, kind FROM shadow")
+    if "kind" not in shadows:
+        shadows["kind"] = "rule"
     rows = []
     for p in pf.itertuples():
         if p.halted == 2 and not include_retired:
@@ -78,6 +80,11 @@ def scoreboard(store: Store, cfg, include_retired=False) -> pd.DataFrame:
             "Shadow avg": shadows[(shadows.strategy == p.strategy) & shadows.ret.notna()].ret.mean()
             if ((shadows.strategy == p.strategy) & shadows.ret.notna()).any() else None,
             "Shadow open": int(((shadows.strategy == p.strategy) & shadows.exit_ts.isna()).sum()),
+            # the strategy's own record: real paper trades + trades it only missed because the
+            # paper portfolio was full (those say nothing about the strategy). Used for the real-money bar.
+            "Record trades": len(trade_rets) + len(lim := shadows[(shadows.strategy == p.strategy) & (shadows.kind == "limit")
+                                                                  & shadows.ret.notna()].ret.tolist()),
+            "Record wins": sum(r > 0 for r in trade_rets) + sum(r > 0 for r in lim),
             "Lab Sharpe": m.get("oos_sharpe"), "name": p.strategy})
     df = pd.DataFrame(rows)
     if not df.empty:
@@ -96,6 +103,8 @@ def scoreboard_text(store: Store, cfg, top=None) -> str:
         if r["Shadow trades"] or r["Shadow open"]:
             avg = f", avg {r['Shadow avg']:+.2%}" if r["Shadow avg"] is not None and r["Shadow avg"] == r["Shadow avg"] else ""
             sh = f" · 👻 shadow: {r['Shadow trades']} closed{avg}" + (", 1 open" if r["Shadow open"] else "")
+        rec = (f" · record incl. portfolio-full trades: {r['Record trades']} ({r['Record wins']} won)"
+               if r["Record trades"] != r["Trades"] else "")
         lines.append(f"{i}. [{r['Grade']}] {r['Strategy']} on {r['Coin']} ({r['Lane']}): {r['P&L %']:+.2%} "
-                     f"(${r['P&L $']:+,.0f}) · {r['Trades']} trades, {wr} · worst fall {r['Worst fall']:.1%}{sh}")
+                     f"(${r['P&L $']:+,.0f}) · {r['Trades']} trades, {wr} · worst fall {r['Worst fall']:.1%}{sh}{rec}")
     return "\n".join(lines)

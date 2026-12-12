@@ -330,12 +330,13 @@ async function loadBots(){let rows=await api("scoreboard?retired="+(botf==="reti
   if(botf==="retired")rows=rows.filter(r=>(r.Status||"").startsWith("retired"));
   const lane={promoted:["Passed tests","g"],watch:["On watch","a"],probation:["Probation","a"],experimental:["Experimental","b"]};
   $("#bots").innerHTML=rows.length?rows.map(r=>{const g=r.Grade==="Too early"?"T":r.Grade,L=lane[r.Lane]||[r.Lane,""];
+    const rec=r["Record trades"]>r["Trades"]?`<div class="small muted">📒 Record incl. trades missed because the portfolio was full: ${r["Record trades"]} (${r["Record wins"]} won)</div>`:"";
     const sh=r["Shadow trades"]||r["Shadow open"]?`<div class="small muted">👻 ${r["Shadow trades"]} shadow trades${r["Shadow avg"]!=null?", avg "+pct(r["Shadow avg"]):""}${r["Shadow open"]?" · 1 open":""}</div>`:"";
     return `<div class="card"><div class="row" style="align-items:flex-start"><div class="grade ${g}">${g==="T"?"Too<br>early":g}</div>
     <div style="flex:1"><div class="t" style="font-weight:750">${esc(r.Strategy)} · ${esc(r.Coin)}</div>
     <div style="margin:4px 0"><span class="pill ${L[1]}">${L[0]}</span> <span class="pill">${r.Market==="Stocks"?"📈 Stock":"🪙 Crypto"}</span> <span class="pill">${esc(r.Status)}</span></div>
     <div class="muted small">${esc(r.description||"")}</div>
-    <div class="small" style="margin-top:6px">${r.Trades} trades${r["Win rate"]!=null?" · "+Math.round(r["Win rate"]*100)+"% wins":""} · worst fall ${pct(r["Worst fall"],1)}</div>${sh}</div>
+    <div class="small" style="margin-top:6px">${r.Trades} trades${r["Win rate"]!=null?" · "+Math.round(r["Win rate"]*100)+"% wins":""} · worst fall ${pct(r["Worst fall"],1)}</div>${sh}${rec}</div>
     <div style="text-align:right"><div class="${cls(r["P&L $"])}" style="font-weight:800">${money(r["P&L $"])}</div><div class="small ${cls(r["P&L %"])}">${pct(r["P&L %"])}</div></div></div></div>`}).join("")
     :"<div class='card muted'>Nothing here yet.</div>"}
 

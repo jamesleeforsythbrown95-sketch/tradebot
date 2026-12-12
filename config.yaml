@@ -37,7 +37,7 @@ risk:
   daily_loss_limit: 0.03     # strategy: no new entries after losing 3% in a day
   stop_atr_mult: 2.5         # protective stop = 2.5 x ATR
   # portfolio-wide (all strategies together)
-  max_open_positions: 8      # most trades open at once across everything
+  max_open_positions: 12     # most trades open at once (per market: crypto and stocks each)
   max_positions_per_coin: 1  # never stack two strategies on the same coin
   portfolio_daily_loss_limit: 0.05   # all entries blocked after the whole book loses 5% in a day
   btc_crash_guard: 0.05      # no new entries anywhere if BTC fell 5%+ in the last 24h
@@ -59,8 +59,8 @@ profit:
 lab:
   every_days: 7              # rerun the Strategy Lab automatically each week
   min_bars: 13700            # coins need ~570 days of hourly data (12-month train + 3-month test + 20% holdout)
-  max_promoted: 10           # paper slots for strategies that pass every gate
-  max_probation: 5           # paper slots for near-misses (failed exactly one gate)
+  max_promoted: 20           # paper slots for strategies that pass every gate (per market)
+  max_probation: 8           # paper slots for near-misses (failed exactly one gate)
   # RETIREMENT BUFFER: a strategy already trading that stops passing is kept 'on watch' (same money,
   # same track record) unless it clearly failed. A second miss in a row retires it.
   max_watch: 10
