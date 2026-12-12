@@ -14,6 +14,7 @@ from . import risk as R
 from .config import TF_MS
 from .indicators import atr
 from .report import maybe_send_daily
+from .config import AUTO_FILES, auto_file_for
 from .storage import Store, now_ms
 from .strategies import NICE_NAMES, make_target
 from .features import load as load_features
@@ -77,19 +78,20 @@ class PaperTrader:
         all_auto = self._load_auto("paper_auto.json", "crypto")
         if stocks_mod.enabled():
             all_auto = all_auto + self._load_auto("paper_auto_stocks.json", "stock")
+            all_auto = all_auto + self._load_auto("paper_auto_stocks_1h.json", "hourly stock")
         from .backtest import load_blocklist
         blocked = load_blocklist(self.cfg)
         auto = [s for s in all_auto if s["name"] not in blocked]
         demoted = json.loads(self.store.control("passed_demoted", "{}") or "{}")
         if demoted:
             lab_time = {}
-            for fname in ("paper_auto.json", "paper_auto_stocks.json"):
+            for fname in AUTO_FILES:
                 try:
                     lab_time[fname] = os.path.getmtime(os.path.join(self.cfg["reports_dir"], fname)) * 1000
                 except OSError:
                     pass
             def lab_ran(s):     # when this strategy's Lab (crypto or stock) last chose its line-up
-                return lab_time.get("paper_auto_stocks.json" if stocks_mod.is_stock(s["symbol"]) else "paper_auto.json", 0)
+                return lab_time.get(auto_file_for(s["symbol"], s.get("timeframe", "1d")), 0)
             auto = [{**s, "status": "watch", "note": "gave back too much profit; returns if the Lab passes it again"}
                     if s.get("status") == "promoted" and demoted.get(s["name"], 0) > lab_ran(s) else s for s in auto]
         pinned = [{**s, "status": "pinned"} for s in self.cfg["paper"].get("strategies") or []]
@@ -234,7 +236,9 @@ class PaperTrader:
         if len(open_) >= risk.get("max_open_positions", 99):
             return f"portfolio already has {len(open_)} open trades (max {risk['max_open_positions']})"
         # comparison twins (e.g. exp_fear_bounce_btc vs exp_fear_bounce_btc_hold) may hold the same coin
-        twin = open_.strategy.map(lambda o: o.startswith(name) or name.startswith(o)).astype(bool)
+        # ...and an hourly strategy may hold a stock that a daily strategy also holds (different timeframes)
+        twin = open_.strategy.map(lambda o: o.startswith(name) or name.startswith(o)
+                                  or o.endswith("_1h") != name.endswith("_1h")).astype(bool)
         same = open_[(open_.symbol == sym) & ~twin]
         if len(same) >= risk.get("max_positions_per_coin", 99):
             other = same.strategy.iloc[0]
@@ -325,7 +329,7 @@ class PaperTrader:
         sym, tf = s["symbol"], s.get("timeframe", "1h")
         ex, stock = stocks_mod.exchange_for(self.cfg, sym), stocks_mod.is_stock(sym)
         cfg = cfg_for(self.cfg, self.store, sym)
-        df = (stocks_mod.load_stock(self.store, self.cfg, sym, limit=HISTORY_BARS + 1) if stock
+        df = (stocks_mod.load_stock(self.store, self.cfg, sym, limit=HISTORY_BARS + 1, tf=tf) if stock
               else load_features(self.store, self.cfg, sym, tf, limit=HISTORY_BARS + 1))
         if df.empty:
             return

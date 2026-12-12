@@ -122,7 +122,19 @@ stocks:
     # INVERSE ETFs: rise when the market falls (bought like any stock). They reset daily, so they
     # lose value if held for weeks in a choppy market: short holds only (profit-taking enforces this).
     SH, PSQ, BITI]
-  inverse: [SH, PSQ, BITI]   # exempt from the S&P 500 crash guard (they're the point of a falling market)
+  inverse: [SH, PSQ, BITI]
+  # ⏱️ HOURLY strategies on the most liquid names: several trades a week instead of a few a month,
+  # so track records build 5-10x faster. Hourly strategies are named <strategy>_<stock>_1h.
+  hourly:
+    enabled: true
+    history_days: 1095       # ~3 years of hourly bars (regular hours only)
+    min_bars: 3000           # ~1.7 years needed to be tested (1y train + 1 quarter test + 20% holdout)
+    train_bars: 1764         # 1 year of regular-hours bars
+    test_bars: 441           # 1 quarter
+    per_year: 1764
+    symbols: [SPY, QQQ, IWM, DIA, TLT, GLD, SLV, USO, SMH, XLK, XLF, XLE, XLV, XLI, XLU, XLP, XLY,
+              AAPL, MSFT, NVDA, AMZN, GOOGL, META, AVGO, AMD, TSLA, NFLX, JPM, BAC, V, XOM, CVX,
+              UNH, LLY, COST, WMT, HD, PG, KO, CAT, BA, DIS, SH, PSQ]   # exempt from the S&P 500 crash guard (they're the point of a falling market)
 
 # 📅 EVENT CALENDAR: stay out of the way of big scheduled news
 events:

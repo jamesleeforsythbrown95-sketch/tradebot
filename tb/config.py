@@ -30,3 +30,12 @@ def load_config(path: str | None = None) -> dict:
 
 TF_MS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000,
          "4h": 14_400_000, "1d": 86_400_000}
+
+# The Lab writes one paper line-up file per market. Everything that reads line-ups uses this list.
+AUTO_FILES = ("paper_auto.json", "paper_auto_stocks.json", "paper_auto_stocks_1h.json")
+
+
+def auto_file_for(symbol: str, timeframe: str = "1d") -> str:
+    if "/" in symbol:
+        return "paper_auto.json"
+    return "paper_auto_stocks_1h.json" if timeframe == "1h" else "paper_auto_stocks.json"

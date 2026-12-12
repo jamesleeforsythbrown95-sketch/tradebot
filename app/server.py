@@ -180,7 +180,7 @@ def _label(name, meta, sym_of):
             k = nk
             break
     sym = sym_of.get(name, "")
-    extra = " (no profit-taking)" if name.endswith("_hold") else ""
+    extra = " (no profit-taking)" if name.endswith("_hold") else " (hourly)" if name.endswith("_1h") else ""
     return f"{NICE_NAMES.get(k, k)}{extra} · {sym.split('/')[0]}"
 
 

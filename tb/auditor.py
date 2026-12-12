@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from .trades import round_trips
 from . import alerts
 from .backtest import load_blocklist
+from .config import AUTO_FILES
 from .storage import Store, now_ms
 
 DAY = 86_400_000
@@ -20,7 +21,7 @@ DAY = 86_400_000
 def _auto(cfg):
     try:
         out = {}
-        for fname in ("paper_auto.json", "paper_auto_stocks.json"):
+        for fname in AUTO_FILES:
             path = os.path.join(cfg["reports_dir"], fname)
             if os.path.exists(path):
                 out.update({s["name"]: s for s in json.load(open(path))["strategies"]})

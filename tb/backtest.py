@@ -226,14 +226,28 @@ def grade(oos: dict, hold: dict) -> dict:
 
 
 def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, market="crypto"):
-    """Test every strategy on every coin (or stock), rank them, and pick paper-trading candidates."""
-    stocks = market == "stocks"
+    """Test every strategy on every coin (or stock), rank them, and pick paper-trading candidates.
+    market: 'crypto' (1h bars), 'stocks' (daily bars) or 'stocks_1h' (hourly bars, liquid list only)."""
+    stocks = market.startswith("stocks")
+    hourly = market == "stocks_1h"
     if stocks:
-        from .stocks import load_stock, symbols as stock_symbols
-        from .strategies import STOCK_PARAM_GRID
-        tf = "1d"
-        symbols = symbols or stock_symbols(cfg)
-        strategies = strategies or list(STOCK_PARAM_GRID)
+        from .stocks import hourly_symbols, load_stock, symbols as stock_symbols
+        from .strategies import STOCK_HOURLY_GRID, STOCK_PARAM_GRID
+        grid_map = STOCK_HOURLY_GRID if hourly else STOCK_PARAM_GRID
+        tf = "1h" if hourly else "1d"
+        symbols = symbols or (hourly_symbols(cfg) if hourly else stock_symbols(cfg))
+        strategies = strategies or list(grid_map)
+    hcfg = (cfg.get("stocks", {}).get("hourly") or {})
+    if hourly:     # ~7 regular-hours bars a day: 1 year train, 1 quarter test
+        wf = dict(train_bars=hcfg.get("train_bars", 1764), test_bars=hcfg.get("test_bars", 441),
+                  per_year=hcfg.get("per_year", 1764))
+    elif stocks:
+        wf = dict(train_bars=504, test_bars=63, per_year=252)
+    else:
+        wf = {}
+    tag = {"crypto": "", "stocks": "stocks_", "stocks_1h": "stockshourly_"}[market]
+    auto_name = {"crypto": "paper_auto.json", "stocks": "paper_auto_stocks.json",
+                 "stocks_1h": "paper_auto_stocks_1h.json"}[market]
     symbols = symbols or active_symbols(store, cfg)
     results, skipped = [], []
     try:
@@ -242,8 +256,9 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, m
     except Exception:                                            # noqa: BLE001
         regimes = None
     for k, sym in enumerate(symbols):
-        df = load_stock(store, cfg, sym) if stocks else load_features(store, cfg, sym, tf)
-        min_bars = cfg.get("stocks", {}).get("min_bars", 900) if stocks else cfg.get("lab", {}).get("min_bars", 12000)
+        df = load_stock(store, cfg, sym, tf=tf) if stocks else load_features(store, cfg, sym, tf)
+        min_bars = (hcfg.get("min_bars", 3000) if hourly else cfg.get("stocks", {}).get("min_bars", 900)) if stocks \
+            else cfg.get("lab", {}).get("min_bars", 12000)
         if len(df) < min_bars:
             skipped.append(sym)
             continue
@@ -258,47 +273,45 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, m
             if progress:
                 progress(msg)
             try:
-                r = (walk_forward(df, strat, ccfg, tf, train_bars=504, test_bars=63, per_year=252,
-                                  grid=STOCK_PARAM_GRID[strat], regimes=regimes) if stocks
-                     else walk_forward(df, strat, ccfg, tf, regimes=regimes))
+                r = walk_forward(df, strat, ccfg, tf, grid=grid_map[strat] if stocks else None, regimes=regimes, **wf)
             except Exception as e:
                 store.event("warn", "lab", f"{sym} {strat}: {e}"[:300])
                 continue
             r["symbol"] = sym
             r["slippage_bps"] = ccfg["costs"]["slippage_bps"]
             r["gates_failed"] = sum(not v for v in r["verdict"]["checks"].values())
-            r = _compare_profit_modes(r, df, strat, ccfg, tf, stocks, regimes)
+            r = _compare_profit_modes(r, df, strat, ccfg, tf, grid_map[strat] if stocks else None, wf, regimes)
             results.append(r)
             o = r["out_of_sample"]
             print(f"      OOS {o['total_return']:+.1%}  sharpe {o['sharpe']:.2f}  maxDD {o['max_drawdown']:.1%}"
                   f"  vs hold {o['buy_hold_return']:+.1%}  -> {'PROMOTE' if r['verdict']['promote_to_paper'] else 'reject'}")
 
     summary = summarize(results)
-    auto_path = f"{cfg['reports_dir']}/paper_auto{'_stocks' if stocks else ''}.json"
+    auto_path = f"{cfg['reports_dir']}/{auto_name}"
     try:
         previous = json.load(open(auto_path)).get("strategies", [])
     except (FileNotFoundError, json.JSONDecodeError):
         previous = []
     deploy = choose_paper(results, cfg, previous)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    path = f"{cfg['reports_dir']}/lab_{'stocks_' if stocks else ''}{stamp}.json"
+    path = f"{cfg['reports_dir']}/lab_{tag}{stamp}.json"
     with open(path, "w") as f:
         json.dump({"created": stamp, "config_costs": cfg["costs"], "config_risk": cfg["risk"],
                    "skipped_not_enough_history": skipped, "strategy_summary": summary,
-                   "paper_deployment": deploy, "strategies_tested": list(strategies or PARAM_GRID), "symbols_attempted": list(symbols),
+                   "paper_deployment": deploy, "strategies_tested": list(strategies or PARAM_GRID), "market": market, "symbols_attempted": list(symbols),
                    "profit_rules": cfg.get("profit") or {},
                    "results": results}, f, indent=1, default=str)
-    auto = f"{cfg['reports_dir']}/paper_auto{'_stocks' if stocks else ''}.json"
+    auto = auto_path
     with open(auto + ".tmp", "w") as f:
         json.dump({"created": stamp, "source": os.path.basename(path), "strategies": deploy}, f, indent=1)
     os.replace(auto + ".tmp", auto)
     n_pass = sum(r["verdict"]["promote_to_paper"] for r in results)
-    store.event("info", "lab", f"{'Stock' if stocks else 'Crypto'} Lab finished: {len(results)} tests on {len(symbols) - len(skipped)} coins, "
+    store.event("info", "lab", f"{'Hourly stock' if hourly else 'Stock' if stocks else 'Crypto'} Lab finished: {len(results)} tests on {len(symbols) - len(skipped)} coins, "
                                f"{n_pass} passed. {len(deploy)} sent to paper trading.")
     return path, results
 
 
-def _compare_profit_modes(r, df, strat, ccfg, tf, stocks, regimes=None):
+def _compare_profit_modes(r, df, strat, ccfg, tf, grid, wf, regimes=None):
     """For contenders only (passed, or one gate short): also test selling ALL at the target ('full')
     and selling NONE, trailing only ('run'). Switch only if clearly better out-of-sample AND not worse
     on the holdout AND it doesn't fail more gates: avoids chasing lucky test results."""
@@ -313,10 +326,7 @@ def _compare_profit_modes(r, df, strat, ccfg, tf, stocks, regimes=None):
             continue
         vcfg = {**ccfg, "profit": {**pr, "mode": mode}}
         try:
-            from .strategies import STOCK_PARAM_GRID
-            v = (walk_forward(df, strat, vcfg, tf, train_bars=504, test_bars=63, per_year=252,
-                              grid=STOCK_PARAM_GRID[strat], regimes=regimes)
-                 if stocks else walk_forward(df, strat, vcfg, tf, regimes=regimes))
+            v = walk_forward(df, strat, vcfg, tf, grid=grid, regimes=regimes, **wf)
         except Exception:                                            # noqa: BLE001
             continue
         v["symbol"], v["slippage_bps"] = r["symbol"], r["slippage_bps"]
@@ -391,7 +401,7 @@ def choose_paper(results, cfg, previous=None):
         params = dict(r["recommended_params"])
         if r.get("profit_mode") and r["profit_mode"] != (cfg.get("profit") or {}).get("mode", "half"):
             params["profit_mode"] = r["profit_mode"]              # the Lab picked a different profit-taking style
-        e = {"name": f"{r['strategy']}_{base}".lower(), "strategy": r["strategy"], "symbol": r["symbol"],
+        e = {"name": name_of(r), "strategy": r["strategy"], "symbol": r["symbol"],
              "timeframe": r["timeframe"], "params": params, "status": status,
              "profit_mode": r.get("profit_mode"), "strikes": strikes,
              "oos_sharpe": r["out_of_sample"]["sharpe"], "oos_return": r["out_of_sample"]["total_return"],
@@ -401,7 +411,9 @@ def choose_paper(results, cfg, previous=None):
         if note:
             e["note"] = note
         return e
-    name_of = lambda r: f"{r['strategy']}_{r['symbol'].split('/')[0]}".lower()
+    def name_of(r):         # hourly stock strategies get a _1h suffix (daily and hourly can run on the same stock)
+        h = "_1h" if "/" not in r["symbol"] and r.get("timeframe") == "1h" else ""
+        return f"{r['strategy']}_{r['symbol'].split('/')[0]}{h}".lower()
     blocked = load_blocklist(cfg)
     ranked = [r for r in sorted(results, key=lambda r: -r["out_of_sample"]["sharpe"]) if name_of(r) not in blocked]
     by_name = {name_of(r): r for r in ranked}

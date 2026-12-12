@@ -167,6 +167,22 @@ def maybe_stock_lab(store, cfg, run_lab):
         run_lab(store, cfg, market="stocks",
                 progress=lab_progress(store, "running (stocks): "))
         store.set_control("lab_status", "idle")
+    maybe_hourly_stock_lab(store, cfg, run_lab)
+
+
+def maybe_hourly_stock_lab(store, cfg, run_lab):
+    """Hourly stock Lab: once enough hourly history is in, then weekly (or with the daily stock Lab request)."""
+    from . import stocks
+    if not stocks.enabled() or not stocks.hourly_symbols(cfg):
+        return
+    h = cfg["stocks"].get("hourly") or {}
+    reports = sorted(glob.glob(f"{cfg['reports_dir']}/lab_stockshourly_*.json"))
+    age_days = (time.time() - os.path.getmtime(reports[-1])) / 86400 if reports else 1e9
+    spy = store.query("SELECT COUNT(*) n FROM candles WHERE exchange='alpaca' AND symbol='SPY' AND timeframe='1h'").n[0]
+    if age_days >= cfg["lab"]["every_days"] and spy >= h.get("min_bars", 3000):
+        store.event("info", "lab", "Hourly stock Lab run started")
+        run_lab(store, cfg, market="stocks_1h", progress=lab_progress(store, "running (hourly stocks): "))
+        store.set_control("lab_status", "idle")
 
 
 def intel_service(store, cfg):

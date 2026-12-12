@@ -6,6 +6,7 @@ import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from .config import AUTO_FILES
 from .storage import Store, now_ms
 from .strategies import NICE_NAMES
 from .trades import round_trips
@@ -17,7 +18,7 @@ STATUS = {0: "active", 1: "HALTED", 2: "retired"}
 def _auto(cfg):
     try:
         out = {}
-        for fname in ("paper_auto.json", "paper_auto_stocks.json"):
+        for fname in AUTO_FILES:
             path = os.path.join(cfg["reports_dir"], fname)
             if os.path.exists(path):
                 out.update({s["name"]: s for s in json.load(open(path))["strategies"]})

@@ -14,6 +14,7 @@ import os
 import pandas as pd
 
 from .stocks import exchange_for
+from .config import AUTO_FILES
 from .storage import Store
 from .strategies import NICE_NAMES
 from .trades import round_trips
@@ -31,7 +32,7 @@ def grade(ret, dd, trades):
 
 def _meta(cfg):
     meta = {}
-    for fname in ("paper_auto.json", "paper_auto_stocks.json"):
+    for fname in AUTO_FILES:
         try:
             for s in json.load(open(os.path.join(cfg["reports_dir"], fname)))["strategies"]:
                 meta[s["name"]] = s
@@ -68,7 +69,8 @@ def scoreboard(store: Store, cfg, include_retired=False) -> pd.DataFrame:
         m = meta.get(p.strategy, {})
         key = m.get("strategy") or p.strategy.rsplit("_", 1)[0]
         rows.append({
-            "Strategy": NICE_NAMES.get(key, key) + (" (no profit-taking)" if m.get("tag") == "hold" else ""), "Coin": p.symbol.split("/")[0],
+            "Strategy": NICE_NAMES.get(key, key) + (" (no profit-taking)" if m.get("tag") == "hold"
+                                                    else " (hourly)" if p.strategy.endswith("_1h") else ""), "Coin": p.symbol.split("/")[0],
             "Market": "Stocks" if "/" not in p.symbol else "Crypto", "Lane": m.get("status", "manual"),
             "Status": STATUS.get(p.halted, "?") + (" · holding" if p.qty > 0 else ""),
             "P&L $": eq - start, "P&L %": ret, "Trades": len(trade_rets),

@@ -178,6 +178,14 @@ STOCK_PARAM_GRID = {
     "safe_haven": {"lookback": [63, 126], "top_k": [5, 10, 20], "trend_len": [20, 50]},
 }
 
+# Hourly STOCK bars (~7 per trading day, regular hours): lookbacks in hours. 35 h ~ 1 week, 140 h ~ 1 month.
+STOCK_HOURLY_GRID = {
+    "breakout": {"lookback": [35, 70, 140], "vol_mult": [1.0, 1.5], "exit_lookback": [14, 35]},
+    "ma_cross": {"fast": [35, 70], "slow": [140, 350], "regime": [None, "trending"]},
+    "mean_reversion": {"lookback": [14, 35], "entry_z": [1.5, 2.0, 2.5], "trend_len": [350]},
+    "rsi_dip": {"rsi_len": [2, 3], "entry": [5, 10, 15], "exit_len": [7, 14]},
+}
+
 NICE_NAMES = {"breakout": "Breakout", "ma_cross": "Trend follow", "mean_reversion": "Dip buyer",
               "funding_reversion": "Crowd squeeze", "fear_bounce": "Fear bounce", "rotation": "Momentum rotation",
               "fear_fading": "Fear fading", "crash_rebound": "Crash rebound", "rsi_dip": "RSI dip",
