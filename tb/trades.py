@@ -25,3 +25,20 @@ def round_trips_detailed(fills) -> list[tuple[float, int]]:
                 rets.append((proceeds / cost - 1 if cost else 0.0, int(getattr(r, "ts", 0) or 0)))
                 cost, proceeds, open_qty = 0.0, 0.0, 0.0
     return rets
+
+
+def trips_by_regime(fills) -> dict:
+    """Finished trades grouped by the market condition (regime) recorded on their buy."""
+    out, reg, cost, proceeds, open_qty = {}, "", 0.0, 0.0, 0.0
+    for r in fills.itertuples():
+        fee = float(getattr(r, "fee", 0) or 0)
+        q = float(r.qty or 0)
+        if r.side == "buy":
+            reg, cost, proceeds, open_qty = (getattr(r, "regime", "") or "unknown"), q * r.price + fee, 0.0, q
+        elif open_qty > 1e-12:
+            proceeds += q * r.price - fee
+            open_qty -= q
+            if open_qty <= max(1e-9, 1e-6 * q):
+                out.setdefault(reg, []).append(proceeds / cost - 1 if cost else 0.0)
+                open_qty = 0.0
+    return out

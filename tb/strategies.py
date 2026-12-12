@@ -90,6 +90,21 @@ def rotation(df, lookback=168, top_k=5, trend_len=200):
     return _hold(entries, exits)
 
 
+def safe_haven(df, lookback=63, top_k=10, trend_len=50):
+    """Bear-market shelter (stocks): only while the S&P 500 is BELOW its 200-day average, hold this
+    asset if it is among the `top_k` strongest of all followed stocks over `lookback` days and above its
+    own trend. Naturally picks gold, bonds, defensive sectors and inverse ETFs in a downturn.
+    Exit when the market recovers, it drops out of the top 2x`top_k`, or its own trend breaks."""
+    rank, up = df.get(f"rs_{lookback}"), df.get("mkt_up")
+    if rank is None or up is None or rank.isna().all():
+        return pd.Series(0, index=df.index)
+    bear = up.fillna(1) == 0
+    above = df["close"] > sma(df["close"], trend_len)
+    entries = bear & (rank <= top_k) & above
+    exits = ~bear | (rank > 2 * top_k) | ~above
+    return _hold(entries, exits)
+
+
 def _hold_max(entries, exits, max_bars):
     """Like _hold, but also exits after max_bars (a time stop)."""
     e, x = entries.fillna(False).to_numpy(), exits.fillna(False).to_numpy()
@@ -135,7 +150,8 @@ def crash_rebound(df, drop=0.15, bounce=0.05, hold=120):
 
 REGISTRY = {"breakout": breakout, "ma_cross": ma_cross, "mean_reversion": mean_reversion,
             "funding_reversion": funding_reversion, "fear_bounce": fear_bounce, "rotation": rotation,
-            "fear_fading": fear_fading, "crash_rebound": crash_rebound, "rsi_dip": rsi_dip}
+            "fear_fading": fear_fading, "crash_rebound": crash_rebound, "rsi_dip": rsi_dip,
+            "safe_haven": safe_haven}
 
 # Search spaces (kept small on purpose: fewer combos = less luck-fitting).
 # "regime" is a filter applied on top of any strategy (see make_target).
@@ -159,12 +175,16 @@ STOCK_PARAM_GRID = {
     "mean_reversion": {"lookback": [5, 10, 20], "entry_z": [1.5, 2.0, 2.5], "trend_len": [200]},
     "rsi_dip": {"rsi_len": [2, 3], "entry": [5, 10, 15], "exit_len": [5, 10]},
     "rotation": {"lookback": [63, 126, 252], "top_k": [5, 10]},
+    "safe_haven": {"lookback": [63, 126], "top_k": [5, 10, 20], "trend_len": [20, 50]},
 }
 
 NICE_NAMES = {"breakout": "Breakout", "ma_cross": "Trend follow", "mean_reversion": "Dip buyer",
               "funding_reversion": "Crowd squeeze", "fear_bounce": "Fear bounce", "rotation": "Momentum rotation",
-              "fear_fading": "Fear fading", "crash_rebound": "Crash rebound", "rsi_dip": "RSI dip"}
+              "fear_fading": "Fear fading", "crash_rebound": "Crash rebound", "rsi_dip": "RSI dip",
+              "safe_haven": "Safe haven"}
 DESCRIPTIONS = {
+    "safe_haven": "Bear-market shelter: when the S&P 500 is in a downtrend, holds the strongest safe assets "
+                  "(gold, bonds, defensive sectors, inverse ETFs) and steps out when the market recovers.",
     "breakout": "Buys when price breaks above its recent high with strong volume.",
     "ma_cross": "Rides trends: holds while the short-term average is above the long-term one.",
     "mean_reversion": "Buys sharp dips in an uptrend and sells when price recovers.",

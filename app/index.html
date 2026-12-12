@@ -127,6 +127,8 @@ input{width:100%;padding:15px;border-radius:14px;border:1px solid var(--line);ba
         <div class="stat"><span class="muted small">Bots running</span><b id="s-run">–</b></div>
         <div class="stat"><span class="muted small">Market mood</span><b id="s-mood">–</b></div>
         <div class="stat"><span class="muted small">US stock market</span><b id="s-mkt">–</b></div>
+        <div class="stat"><span class="muted small">Crypto trend</span><b id="s-rc">–</b></div>
+        <div class="stat"><span class="muted small">Stock trend</span><b id="s-rs">–</b></div>
       </div>
       <h2>Open trades</h2><div id="positions"></div>
       <h2>Latest trades</h2><div class="card list" id="trades"></div>
@@ -242,6 +244,8 @@ async function loadHome(){
   $("#s-open").textContent=(s.open.crypto+s.open.stocks)+"  ("+s.open.crypto+"🪙 "+s.open.stocks+"📈)";
   $("#s-run").textContent=s.running;
   const m=s.mood||{};$("#s-mood").innerHTML=m.fng==null?"–":"<span class='"+(m.fng<=24?"r":m.fng<=44?"a":"g")+"'>"+m.fng+"</span> <span class='small muted'>"+m.label+"</span>";
+  const RG={bull:["🐂 Bull","g"],bear:["🐻 Bear","r"],sideways:["↔️ Sideways","a"]};
+  for(const [id,k] of [["#s-rc","crypto"],["#s-rs","stocks"]]){const g=RG[(s.regime||{})[k]];$(id).innerHTML=g?`<span class="${g[1]}">${g[0]}</span>`:"–"}
   $("#s-mkt").innerHTML=s.stock_market_open?"<span class='g'>● Open</span>":"<span class='muted'>Closed</span>";
   let ban="";if(s.kill)ban+="<div class='card' style='border-color:var(--red)'><b class='r'>🛑 Kill switch is ON</b><div class='muted small'>No trading until you resume it (More tab).</div></div>";
   if(s.stale.length)ban+="<div class='card' style='border-color:var(--amber)'><b class='a'>⚠️ Not responding: "+s.stale.join(", ")+"</b></div>";

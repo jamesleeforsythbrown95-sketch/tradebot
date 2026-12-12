@@ -152,7 +152,7 @@ def _combos(grid):
 
 
 def walk_forward(df, strategy, cfg, tf="1h", train_bars=24 * 365, test_bars=24 * 90,
-                 holdout_frac=0.2, min_trades=8, grid=None, per_year=None):
+                 holdout_frac=0.2, min_trades=8, grid=None, per_year=None, regimes=None):
     combos = _combos(grid or PARAM_GRID[strategy])
     targets = {json.dumps(p, sort_keys=True): make_target(strategy, df, p) for p in combos}   # causal -> safe to precompute
 
@@ -199,7 +199,11 @@ def walk_forward(df, strategy, cfg, tf="1h", train_bars=24 * 365, test_bars=24 *
     hold["halted"] = h_halt
 
     verdict = grade(oos, hold)
-    return {"strategy": strategy, "timeframe": tf, "bars": n, "combos_tested": len(combos),
+    by_reg = {}
+    if regimes is not None and len(regimes):
+        from .regime import by_regime
+        by_reg = by_regime(oos_trades + h_tr, regimes)      # every out-of-sample trade, by market condition
+    return {"by_regime": by_reg, "strategy": strategy, "timeframe": tf, "bars": n, "combos_tested": len(combos),
             "windows": windows, "out_of_sample": oos, "holdout": hold,
             "recommended_params": json.loads(final_params), "verdict": verdict,
             "oos_equity": {str(k.date()): v for k, v in oos_eq.resample("1D").last().dropna().round(2).items()},
@@ -232,6 +236,11 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, m
         strategies = strategies or list(STOCK_PARAM_GRID)
     symbols = symbols or active_symbols(store, cfg)
     results, skipped = [], []
+    try:
+        from .regime import market_regimes
+        regimes = market_regimes(store, cfg, "stocks" if stocks else "crypto")
+    except Exception:                                            # noqa: BLE001
+        regimes = None
     for k, sym in enumerate(symbols):
         df = load_stock(store, cfg, sym) if stocks else load_features(store, cfg, sym, tf)
         min_bars = cfg.get("stocks", {}).get("min_bars", 900) if stocks else cfg.get("lab", {}).get("min_bars", 12000)
@@ -250,14 +259,15 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, m
                 progress(msg)
             try:
                 r = (walk_forward(df, strat, ccfg, tf, train_bars=504, test_bars=63, per_year=252,
-                                  grid=STOCK_PARAM_GRID[strat]) if stocks else walk_forward(df, strat, ccfg, tf))
+                                  grid=STOCK_PARAM_GRID[strat], regimes=regimes) if stocks
+                     else walk_forward(df, strat, ccfg, tf, regimes=regimes))
             except Exception as e:
                 store.event("warn", "lab", f"{sym} {strat}: {e}"[:300])
                 continue
             r["symbol"] = sym
             r["slippage_bps"] = ccfg["costs"]["slippage_bps"]
             r["gates_failed"] = sum(not v for v in r["verdict"]["checks"].values())
-            r = _compare_profit_modes(r, df, strat, ccfg, tf, stocks)
+            r = _compare_profit_modes(r, df, strat, ccfg, tf, stocks, regimes)
             results.append(r)
             o = r["out_of_sample"]
             print(f"      OOS {o['total_return']:+.1%}  sharpe {o['sharpe']:.2f}  maxDD {o['max_drawdown']:.1%}"
@@ -288,7 +298,7 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, m
     return path, results
 
 
-def _compare_profit_modes(r, df, strat, ccfg, tf, stocks):
+def _compare_profit_modes(r, df, strat, ccfg, tf, stocks, regimes=None):
     """For contenders only (passed, or one gate short): also test selling ALL at the target ('full')
     and selling NONE, trailing only ('run'). Switch only if clearly better out-of-sample AND not worse
     on the holdout AND it doesn't fail more gates: avoids chasing lucky test results."""
@@ -305,8 +315,8 @@ def _compare_profit_modes(r, df, strat, ccfg, tf, stocks):
         try:
             from .strategies import STOCK_PARAM_GRID
             v = (walk_forward(df, strat, vcfg, tf, train_bars=504, test_bars=63, per_year=252,
-                              grid=STOCK_PARAM_GRID[strat])
-                 if stocks else walk_forward(df, strat, vcfg, tf))
+                              grid=STOCK_PARAM_GRID[strat], regimes=regimes)
+                 if stocks else walk_forward(df, strat, vcfg, tf, regimes=regimes))
         except Exception:                                            # noqa: BLE001
             continue
         v["symbol"], v["slippage_bps"] = r["symbol"], r["slippage_bps"]
@@ -386,7 +396,8 @@ def choose_paper(results, cfg, previous=None):
              "profit_mode": r.get("profit_mode"), "strikes": strikes,
              "oos_sharpe": r["out_of_sample"]["sharpe"], "oos_return": r["out_of_sample"]["total_return"],
              "oos_max_dd": r["out_of_sample"]["max_drawdown"],
-             "oos_trades_per_year": round(r["out_of_sample"]["trades"] / max(len(r["windows"]) * 90 / 365, 0.25), 1)}
+             "oos_trades_per_year": round(r["out_of_sample"]["trades"] / max(len(r["windows"]) * 90 / 365, 0.25), 1),
+             "by_regime": r.get("by_regime", {})}
         if note:
             e["note"] = note
         return e

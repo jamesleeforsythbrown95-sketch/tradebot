@@ -79,6 +79,52 @@ def gather(store: Store, cfg: dict, hours: int = 24) -> dict:
             "lab_status": store.control("lab_status", "idle")}
 
 
+def bear_performers(cfg, top=6, min_trades=8):
+    """From the latest crypto + stock Lab runs: tests that made money in past BEAR markets
+    (out-of-sample + holdout trades entered while the market was in a downtrend)."""
+    rows = []
+    for pat in ("lab_2*.json", "lab_stocks_*.json"):
+        files = sorted(glob.glob(f"{cfg['reports_dir']}/{pat}"))
+        if not files:
+            continue
+        try:
+            lab = json.load(open(files[-1]))
+        except (json.JSONDecodeError, OSError):
+            continue
+        for r in lab.get("results", []):
+            b = (r.get("by_regime") or {}).get("bear")
+            if b and b["trades"] >= min_trades and b["avg"] > 0:
+                rows.append({"asset": r["symbol"].split("/")[0], "strategy": r["strategy"], **b,
+                             "passed": r["verdict"]["promote_to_paper"]})
+    return sorted(rows, key=lambda x: -x["avg"] * min(x["trades"], 30))[:top]
+
+
+def _regime_lines(store, cfg) -> list[str]:
+    try:
+        from .regime import EMOJI, current
+        from .trades import trips_by_regime
+        cr, st = current(store, cfg, "crypto"), current(store, cfg, "stocks")
+        out = ["", "== 🐂🐻 MARKET CONDITIONS ==",
+               f"Now: crypto {EMOJI.get(cr, '')} {cr or 'unknown'} · stocks {EMOJI.get(st, '')} {st or 'unknown'} "
+               f"(bull = above a rising 200-day average, bear = below a falling one)"]
+        fills = store.query("SELECT strategy, side, qty, price, fee, regime FROM fills ORDER BY id")
+        agg = {}
+        for _, g in fills.groupby("strategy"):
+            for reg, rets in trips_by_regime(g).items():
+                agg.setdefault(reg, []).extend(rets)
+        if agg:
+            out.append("Live finished trades by condition when bought: " + " · ".join(
+                f"{k}: {len(v)} trades, {sum(x > 0 for x in v)} won, avg {sum(v) / len(v):+.2%}" for k, v in sorted(agg.items())))
+        best = bear_performers(cfg)
+        if best:
+            out.append("Held up in past bear markets (Lab history, out-of-sample):")
+            out += [f"  {b['asset']} {NICE_NAMES.get(b['strategy'], b['strategy'])}: {b['trades']} bear trades, "
+                    f"{b['win_rate']:.0%} won, avg {b['avg']:+.2%}{' · PASSED' if b['passed'] else ''}" for b in best]
+        return out
+    except Exception as e:                                       # noqa: BLE001
+        return ["", f"(market conditions unavailable: {type(e).__name__})"]
+
+
 def _bets_line(store, cfg, seg) -> str:
     from .lanes import bets
     live = seg[seg.end_ts.isna()].strategy.tolist() if not seg.empty else []
@@ -156,6 +202,7 @@ def claude_report(store: Store, cfg: dict, hours: int = 24) -> str:
           f"Strategies: {len(live)} running, {len(s) - len(live)} retired · open trades: {sum(x['holding'] for x in s)}"
           f"/{cfg['risk']['max_open_positions']}"]
     L += _lanes_lines(store, cfg)
+    L += _regime_lines(store, cfg)
 
     from .scoreboard import scoreboard_text
     L += ["", "== SCOREBOARD (live paper P&L, graded A-F; 'Too early' = under 3 trades) ==", scoreboard_text(store, cfg)]

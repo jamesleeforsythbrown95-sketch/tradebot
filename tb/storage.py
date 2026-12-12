@@ -63,6 +63,9 @@ class Store:
                              ("partial_done", "INTEGER DEFAULT 0")):
                 if col not in cols:                       # added for profit-taking (Dec 2026)
                     c.execute(f"ALTER TABLE portfolio ADD COLUMN {col} {typ}")
+            fcols = {r[1] for r in c.execute("PRAGMA table_info(fills)")}
+            if "regime" not in fcols:                     # market condition when the trade was entered
+                c.execute("ALTER TABLE fills ADD COLUMN regime TEXT")
             scols = {r[1] for r in c.execute("PRAGMA table_info(shadow)")}
             for col, typ in (("high", "REAL DEFAULT 0"), ("part_done", "INTEGER DEFAULT 0"), ("part_ret", "REAL"),
                              ("kind", "TEXT DEFAULT 'rule'")):

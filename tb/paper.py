@@ -139,9 +139,16 @@ class PaperTrader:
         return tick[1] if tick and tick[1] and 0 <= now_ms() - tick[0] < 120_000 else fallback
 
     def _fill(self, p, side, qty, price, fee, reason):
+        regime = ""
+        if side == "buy":
+            try:
+                from .regime import current
+                regime = current(self.store, self.cfg, "stocks" if stocks_mod.is_stock(p["symbol"]) else "crypto")
+            except Exception:                                    # noqa: BLE001
+                regime = ""
         with self.store.conn() as c:
-            c.execute("INSERT INTO fills(ts,strategy,symbol,side,qty,price,fee,reason) VALUES(?,?,?,?,?,?,?,?)",
-                      (now_ms(), p["strategy"], p["symbol"], side, qty, price, fee, reason))
+            c.execute("INSERT INTO fills(ts,strategy,symbol,side,qty,price,fee,reason,regime) VALUES(?,?,?,?,?,?,?,?,?)",
+                      (now_ms(), p["strategy"], p["symbol"], side, qty, price, fee, reason, regime))
         coin = p["symbol"].split("/")[0]
         if side == "buy":
             msg = f"🟢 PAPER BUY {coin} @ {_px(price)}\n{p['strategy']} · {reason}"
@@ -238,7 +245,7 @@ class PaperTrader:
             start = live.day_start_equity.sum()
             if start > 0 and eq < start * (1 - risk.get("portfolio_daily_loss_limit", 1)):
                 return "whole portfolio hit its daily loss limit"
-        if stock:
+        if stock and sym not in (self.cfg.get("stocks", {}).get("inverse") or []):
             g = self.cfg.get("stocks", {}).get("spy_crash_guard")
             spy = self.store.candles(stocks_mod.EXCHANGE, "SPY", "1d", limit=3)
             px = self._price("SPY", 0)

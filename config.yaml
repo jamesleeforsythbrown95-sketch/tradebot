@@ -118,7 +118,11 @@ stocks:
     # consumer
     COST, WMT, HD, LOW, TGT, PG, KO, PEP, MO, PM, CL, KMB, GIS, KHC, MCD, SBUX, NKE, TSLA, F, GM, MAR, CCL, LULU,
     # utilities & real estate
-    NEE, DUK, SO, D, AMT, PLD, O, SPG]
+    NEE, DUK, SO, D, AMT, PLD, O, SPG,
+    # INVERSE ETFs: rise when the market falls (bought like any stock). They reset daily, so they
+    # lose value if held for weeks in a choppy market: short holds only (profit-taking enforces this).
+    SH, PSQ, BITI]
+  inverse: [SH, PSQ, BITI]   # exempt from the S&P 500 crash guard (they're the point of a falling market)
 
 # 📅 EVENT CALENDAR: stay out of the way of big scheduled news
 events:

@@ -110,13 +110,18 @@ def summary():
     hb = store.query("SELECT service, ts FROM heartbeats")
     stale = [r.service for r in hb.itertuples() if now_ms() - r.ts > (600_000 if r.service in ("lab", "intel", "stocks") else 180_000)]
     m = mood(store, cfg)
+    try:
+        from tb.regime import current
+        regime = {"crypto": current(store, cfg, "crypto"), "stocks": current(store, cfg, "stocks")}
+    except Exception:                                            # noqa: BLE001
+        regime = {}
     clock = stocks.market_clock() if stocks.enabled() else {}
     return {"pnl": pnl, "pnl_pct": pnl / (START * max(running, 1)), "capital": START * running, "today": today,
             "pnl_retired": pnl_retired, "by_market": by_market,
             "open": open_n, "max_open": cfg["risk"]["max_open_positions"], "running": running,
             "kill": store.control("kill_switch", "0") == "1", "stale": stale, "mood": m,
             "stock_market_open": bool(clock.get("is_open")), "stock_next_open": clock.get("next_open"),
-            "lab_status": store.control("lab_status", "idle"), "updated": now_ms()}
+            "lab_status": store.control("lab_status", "idle"), "regime": regime, "updated": now_ms()}
 
 
 @app.get("/api/equity")
