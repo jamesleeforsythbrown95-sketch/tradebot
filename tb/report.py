@@ -204,6 +204,11 @@ def claude_report(store: Store, cfg: dict, hours: int = 24) -> str:
           f"/{cfg['risk']['max_open_positions']}"]
     L += _lanes_lines(store, cfg)
     L += _regime_lines(store, cfg)
+    try:
+        from .road import road_text
+        L += ["", "== 🏁 ROAD TO REAL MONEY (strategies on the money side) =="] + road_text(store, cfg)
+    except Exception as e:                                       # noqa: BLE001
+        L += ["", f"(road to real money unavailable: {type(e).__name__})"]
 
     from .scoreboard import scoreboard_text
     L += ["", "== SCOREBOARD (live paper P&L, graded A-F; 'Too early' = under 3 trades) ==", scoreboard_text(store, cfg)]

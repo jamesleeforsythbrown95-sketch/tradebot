@@ -18,7 +18,7 @@ def client(cfg, store, monkeypatch):
     return c
 
 
-@pytest.mark.parametrize("path", ["summary", "equity?days=30", "lanes", "positions", "trades?limit=5", "scoreboard",
+@pytest.mark.parametrize("path", ["summary", "equity?days=30", "lanes", "road", "positions", "trades?limit=5", "scoreboard",
                                   "markets", "intel", "risk", "lab", "activity", "report?hours=24"])
 def test_endpoints(client, path):
     r = client.get("/api/" + path)

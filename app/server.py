@@ -217,6 +217,19 @@ def lanes_view():
     return {"passed": passed, "testing": testing, "demoted": len(demoted), "guard": cfg.get("passed_guard", {})}
 
 
+@app.get("/api/road")
+def road_view():
+    """🏁 Road to real money for every strategy on the money side."""
+    from tb.road import road
+    meta = auto_meta()
+    pf = store.query("SELECT strategy, symbol FROM portfolio")
+    sym_of = dict(zip(pf.strategy, pf.symbol))
+    rows = road(store, cfg)
+    for r in rows:
+        r["label"] = _label(r["name"], meta, sym_of)
+    return {"rows": rows}
+
+
 @app.get("/api/positions")
 def positions():
     meta = auto_meta()

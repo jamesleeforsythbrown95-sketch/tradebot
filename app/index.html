@@ -94,6 +94,11 @@ input{width:100%;padding:15px;border-radius:14px;border:1px solid var(--line);ba
         <div class="small" id="pleg" style="margin-top:8px;line-height:1.9"></div>
       </div>
       <div class="card">
+        <div class="row"><b>🏁 Road to real money</b><span class="muted small" id="r-n"></span></div>
+        <div class="muted small">Every passed strategy's progress. Real money only when all checks are ✅.</div>
+        <div id="road" style="margin-top:8px"></div>
+      </div>
+      <div class="card">
         <div class="row"><b>🧪 Testing area</b><span class="muted small" id="t-n"></span></div>
         <div class="muted small">On watch, probation and experiments: learning with paper money. Retired tests are left out.</div>
         <div class="big" id="t-pnl" style="margin-top:6px;font-size:30px">–</div>
@@ -256,7 +261,17 @@ async function loadHome(){
     :"<div class='card muted'>No open trades. The bots are waiting for their setups.</div>";
   $("#trades").innerHTML=tr.length?tr.map(t=>`<div class="item"><div><div class="t">${t.side==="buy"?"🟢 Bought":"🔴 Sold"} ${t.asset} <span class="muted small">${px(t.price)}</span></div>
     <div class="muted small">${esc(t.strategy)} · ${esc(t.reason)}</div></div><div class="muted small">${ago(t.ts)}</div></div>`).join(""):"<div class='muted'>No trades yet.</div>";
-  const [eq,ln]=await Promise.all([api("equity?days=30"),api("lanes")]);drawEquity(eq);drawLanes(ln)}
+  const [eq,ln,rd]=await Promise.all([api("equity?days=30"),api("lanes"),api("road")]);drawEquity(eq);drawLanes(ln);drawRoad(rd)}
+function drawRoad(rd){
+  const rows=rd.rows||[];const ready=rows.filter(r=>r.ready).length;
+  $("#r-n").textContent=rows.length?(ready?ready+" ready · ":"")+rows.length+" on the way":"";
+  if(!rows.length){$("#road").innerHTML="<div class='muted small'>Appears once strategies are on the money side.</div>";return}
+  const ic=c=>c.ok===true?"✅":c.ok===false?"⏳":"▫️";
+  $("#road").innerHTML=rows.slice(0,12).map(r=>`<div style="padding:10px 0;border-top:1px solid var(--line,#253047)">
+    <div class="row"><b>${r.ready?"🟢 ":""}${esc(r.label||r.name)}</b><span class="small ${cls(r.result)}">${money(r.result)}</span></div>
+    <div style="height:8px;background:#253047;border-radius:6px;margin:6px 0;overflow:hidden"><div style="height:100%;width:${Math.round(100*r.progress)}%;background:${r.ready?"#22c55e":"#60a5fa"}"></div></div>
+    <div class="small muted">${r.trades}/${r.target} trades · ${r.wins} won · grade ${esc(r.grade)} · ${r.checks_passed}/7 checks</div>
+    <div class="small" style="margin-top:4px;line-height:1.7">${r.checks.map(c=>`${ic(c)} ${esc(c.name)}${c.note?` <span class="muted">(${esc(c.note)})</span>`:""}`).join("<br>")}</div></div>`).join("")}
 
 function mkChart(el,h,fmt){const c=LightweightCharts.createChart(el,{height:h,localization:{priceFormatter:fmt},layout:{background:{color:"transparent"},textColor:"#8b97ad"},
   grid:{vertLines:{visible:false},horzLines:{color:"#1b2231"}},rightPriceScale:{borderVisible:false},timeScale:{borderVisible:false,timeVisible:true},handleScroll:false,handleScale:false});
