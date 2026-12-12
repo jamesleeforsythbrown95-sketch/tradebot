@@ -148,6 +148,18 @@ def maybe_stock_lab(store, cfg, run_lab):
     reports = sorted(glob.glob(f"{cfg['reports_dir']}/lab_stocks_*.json"))
     age_days = (time.time() - os.path.getmtime(reports[-1])) / 86400 if reports else 1e9
     requested = store.control("stock_lab_request", "0") == "1"
+    # stock list grew (e.g. the wider Dec 2026 list): retest once the new stocks' history is in (max every 6h)
+    if reports and age_days * 24 >= 6:
+        try:
+            last = set(json.load(open(reports[-1])).get("symbols_attempted", []))
+            new = [x for x in stocks.symbols(cfg) if x not in last]
+            have = store.query("SELECT symbol, COUNT(*) n FROM candles WHERE exchange='alpaca' AND timeframe='1d' "
+                               "GROUP BY symbol")
+            ready = set(have[have.n >= cfg.get("stocks", {}).get("min_bars", 900)].symbol)
+            if new and sum(x in ready for x in new) >= 0.8 * len(new):
+                requested = True
+        except (json.JSONDecodeError, OSError):
+            pass
     spy = store.query("SELECT COUNT(*) n FROM candles WHERE exchange='alpaca' AND symbol='SPY' AND timeframe='1d'").n[0]
     if (requested or age_days >= cfg["lab"]["every_days"]) and spy >= 750:
         store.set_control("stock_lab_request", "0")

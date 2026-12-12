@@ -79,6 +79,17 @@ def gather(store: Store, cfg: dict, hours: int = 24) -> dict:
             "lab_status": store.control("lab_status", "idle")}
 
 
+def _bets_line(store, cfg, seg) -> str:
+    from .lanes import bets
+    live = seg[seg.end_ts.isna()].strategy.tolist() if not seg.empty else []
+    pf = store.query("SELECT strategy, symbol FROM portfolio")
+    sym = dict(zip(pf.strategy, pf.symbol))
+    groups = bets(store, cfg, [sym[n] for n in live if n in sym]) if live else []
+    same = [" + ".join(x.split("/")[0] for x in g) for g in groups if len(g) > 1]
+    return (f"Separate bets among passed strategies: {len(groups)} (assets that move together count once)"
+            + (f" · same bet: {' | '.join(same)}" if same else ""))
+
+
 def _lanes_lines(store, cfg) -> list[str]:
     """💰 passed strategies (the system's real result, results of leavers locked in) vs 🧪 testing area."""
     try:
@@ -94,6 +105,7 @@ def _lanes_lines(store, cfg) -> list[str]:
                f" · locked in from ones that left: ${P['locked']:+,.2f}",
                f"Finished trades while passed: {n} · won {wins}" + (f" · avg {sum(rets) / n:+.2%}" if n else ""),
                f"Moved off the money side by the give-back limit (all time): {len(demoted)}",
+               _bets_line(store, cfg, seg),
                f"🧪 Testing area (watch/probation/experiments, active only): ${T['live'] + T['locked']:+,.2f} ({T['active']} strategies)"]
         return out
     except Exception as e:                                       # noqa: BLE001

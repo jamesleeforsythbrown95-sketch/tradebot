@@ -203,6 +203,11 @@ def lanes_view():
     n, wins, rets = lane_trades(store, (PASSED,))
     passed.update(trades=n, wins=wins, avg=(sum(rets) / n) if n else None)
     testing = pack(lane_series(store, TESTING_LANES, exclude_retired=True, start_cash=START), show_retired=False)
+    from tb.lanes import bets, segments
+    seg = segments(store, (PASSED,))
+    live_syms = [sym_of[n] for n in seg[seg.end_ts.isna()].strategy if n in sym_of]
+    groups = bets(store, cfg, live_syms) if live_syms else []
+    passed["bets"] = [[x.split("/")[0] for x in g] for g in groups]
     demoted = json.loads(store.control("passed_demoted", "{}") or "{}")
     return {"passed": passed, "testing": testing, "demoted": len(demoted), "guard": cfg.get("passed_guard", {})}
 

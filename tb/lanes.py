@@ -147,3 +147,21 @@ def lane_trades(store: Store, lanes=(PASSED,)):
             if ((g.start_ts <= exit_ts) & (g.end_ts.fillna(now_ms() + 1) >= exit_ts)).any():
                 rets.append(ret)
     return len(rets), sum(r > 0 for r in rets), rets
+
+
+def bets(store: Store, cfg, symbols) -> list[list[str]]:
+    """Group symbols into separate BETS: ones that move together (daily correlation >= threshold)
+    count as one bet. 5 passed tech stocks = 1 bet with real money, not 5."""
+    from . import correlation as C
+    thr = cfg.get("correlation", {}).get("threshold", 0.7)
+    left, groups = list(dict.fromkeys(symbols)), []
+    while left:
+        seed = left.pop(0)
+        g = [seed]
+        for s in left[:]:
+            c = C.correlation(store, cfg, seed, s)
+            if c is not None and c >= thr:
+                g.append(s)
+                left.remove(s)
+        groups.append(g)
+    return groups

@@ -36,8 +36,26 @@ def _get(url, params=None):
     return r.json()
 
 
+_bad: set[str] = set()      # symbols Alpaca doesn't recognise (renamed / delisted): skipped, logged once
+
+
 def symbols(cfg):
-    return list(cfg.get("stocks", {}).get("symbols", []))
+    return [s for s in cfg.get("stocks", {}).get("symbols", []) if s not in _bad]
+
+
+def _safe_fetch(store, syms, start):
+    """fetch_bars for a batch; if Alpaca rejects the batch, retry one by one and skip bad symbols."""
+    try:
+        return fetch_bars(syms, start)
+    except requests.HTTPError:
+        if len(syms) == 1:
+            _bad.add(syms[0])
+            store.event("warn", "stocks", f"{syms[0]}: Alpaca doesn't recognise this symbol (renamed or delisted?): skipping it")
+            return {}
+        out = {}
+        for s in syms:
+            out.update(_safe_fetch(store, [s], start))
+        return out
 
 
 # ------------------------------------------------------------------ clock
@@ -109,7 +127,7 @@ def backfill_stocks(store: Store, cfg):
     total = 0
     for i in range(0, len(syms), 25):                         # batch symbols per request
         chunk = syms[i:i + 25]
-        bars = fetch_bars(chunk, min(starts[s] for s in chunk))
+        bars = _safe_fetch(store, chunk, min(starts[s] for s in chunk))
         for s, b in bars.items():
             total += store.upsert_candles(EXCHANGE, s, "1d", _rows(b))
     if total:
@@ -120,12 +138,24 @@ def backfill_stocks(store: Store, cfg):
 def update_prices(store: Store, cfg):
     """Latest trade price for every stock (IEX feed: free, real-time) + today's bar."""
     syms = symbols(cfg)
-    d = _get(f"{DATA_URL}/stocks/trades/latest", {"symbols": ",".join(syms), "feed": "iex"})
-    for s, t in (d.get("trades") or {}).items():
-        store.set_ticker(EXCHANGE, s, float(t["p"]))
+    for i in range(0, len(syms), 50):
+        chunk = syms[i:i + 50]
+        try:
+            d = _get(f"{DATA_URL}/stocks/trades/latest", {"symbols": ",".join(chunk), "feed": "iex"})
+        except requests.HTTPError:
+            d = {"trades": {}}
+            for s in chunk:
+                try:
+                    d["trades"].update(_get(f"{DATA_URL}/stocks/trades/latest", {"symbols": s, "feed": "iex"}).get("trades") or {})
+                except requests.HTTPError:
+                    _bad.add(s)
+                    store.event("warn", "stocks", f"{s}: no live price from Alpaca (renamed or delisted?): skipping it")
+        for s, t in (d.get("trades") or {}).items():
+            store.set_ticker(EXCHANGE, s, float(t["p"]))
     today = datetime.now(timezone.utc) - timedelta(days=4)
-    for s, b in fetch_bars(syms, today).items():
-        store.upsert_candles(EXCHANGE, s, "1d", _rows(b))
+    for i in range(0, len(symbols(cfg)), 50):
+        for s, b in _safe_fetch(store, symbols(cfg)[i:i + 50], today).items():
+            store.upsert_candles(EXCHANGE, s, "1d", _rows(b))
 
 
 def record_stocks_forever(store: Store, cfg):

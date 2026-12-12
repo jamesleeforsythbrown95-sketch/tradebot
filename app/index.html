@@ -290,9 +290,11 @@ function laneChart(ch,el,h,L,legEl,label,empty){
 function drawLanes(ln){
   const P=ln.passed,T=ln.testing;
   $("#p-pnl").textContent=money(P.pnl);$("#p-pnl").className="big "+cls(P.pnl);
-  $("#p-n").textContent=P.active+" passed now";
+  $("#p-n").textContent=P.active+" passed now"+(P.bets&&P.bets.length?" · "+P.bets.length+" separate bets":"");
+  const multi=(P.bets||[]).filter(g=>g.length>1);
   $("#p-sub").innerHTML=(P.trades?`${P.trades} finished trades · ${P.wins} won (${Math.round(100*P.wins/P.trades)}%) · avg ${pct(P.avg)}`:"No finished trades yet")+
     (Math.abs(P.locked)>0.5?`<br>Locked in from strategies that left: <b class="${cls(P.locked)}">${money(P.locked)}</b>`:"")+
+    (multi.length?`<br>🎯 Same bet (move together): ${multi.map(g=>esc(g.join(" + "))).join(" · ")}`:"")+
     `<br>Leaves the money side if it gives back ${Math.round(100*(ln.guard.give_back||.4))}% of its profit or falls ${Math.round(100*(ln.guard.floor||.05))}% (finished trades)`;
   pChart=laneChart(pChart,$("#pchart"),210,P,$("#pleg"),"Passed","Starts with the first passed strategy's trades.");
   $("#t-pnl").textContent=money(T.pnl);$("#t-pnl").className="big "+cls(T.pnl);$("#t-pnl").style.fontSize="30px";
