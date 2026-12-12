@@ -107,7 +107,8 @@ def strat_meta(name):
     return key, (m or {}).get("status", "—"), (m or {}).get("params", {})
 
 
-STATUS_BADGE = {"promoted": ("Passed all tests", "green"), "probation": ("On probation", "amber"),
+STATUS_BADGE = {"promoted": ("Passed all tests", "green"), "watch": ("On watch (missed once)", "amber"),
+                "probation": ("On probation", "amber"),
                 "experimental": ("Experimental", "grey"),
                 "pinned": ("Pinned", "grey"), "—": ("Manual", "grey")}
 

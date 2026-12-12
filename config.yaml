@@ -61,6 +61,12 @@ lab:
   min_bars: 13700            # coins need ~570 days of hourly data (12-month train + 3-month test + 20% holdout)
   max_promoted: 10           # paper slots for strategies that pass every gate
   max_probation: 5           # paper slots for near-misses (failed exactly one gate)
+  # RETIREMENT BUFFER: a strategy already trading that stops passing is kept 'on watch' (same money,
+  # same track record) unless it clearly failed. A second miss in a row retires it.
+  max_watch: 10
+  max_strikes: 1             # misses allowed before retiring (1 = retire on the 2nd miss in a row)
+  clear_fail_gates: 3        # retire straight away if it fails 3+ of the 7 checks...
+  clear_fail_holdout: 0.03   # ...or lost more than 3% in the recent (holdout) period, or lost money overall
 
 paper:
   starting_cash: 10000       # per strategy "sleeve"

@@ -296,7 +296,7 @@ function closeSheet(){$("#sheet").classList.remove("on");if(shChart){shChart.rem
 async function loadBots(){let rows=await api("scoreboard?retired="+(botf==="retired"));
   if(botf==="crypto")rows=rows.filter(r=>r.Market==="Crypto");if(botf==="stocks")rows=rows.filter(r=>r.Market==="Stocks");
   if(botf==="retired")rows=rows.filter(r=>(r.Status||"").startsWith("retired"));
-  const lane={promoted:["Passed tests","g"],probation:["Probation","a"],experimental:["Experimental","b"]};
+  const lane={promoted:["Passed tests","g"],watch:["On watch","a"],probation:["Probation","a"],experimental:["Experimental","b"]};
   $("#bots").innerHTML=rows.length?rows.map(r=>{const g=r.Grade==="Too early"?"T":r.Grade,L=lane[r.Lane]||[r.Lane,""];
     const sh=r["Shadow trades"]||r["Shadow open"]?`<div class="small muted">👻 ${r["Shadow trades"]} shadow trades${r["Shadow avg"]!=null?", avg "+pct(r["Shadow avg"]):""}${r["Shadow open"]?" · 1 open":""}</div>`:"";
     return `<div class="card"><div class="row" style="align-items:flex-start"><div class="grade ${g}">${g==="T"?"Too<br>early":g}</div>

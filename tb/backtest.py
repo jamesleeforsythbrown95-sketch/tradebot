@@ -264,7 +264,12 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, m
                   f"  vs hold {o['buy_hold_return']:+.1%}  -> {'PROMOTE' if r['verdict']['promote_to_paper'] else 'reject'}")
 
     summary = summarize(results)
-    deploy = choose_paper(results, cfg)
+    auto_path = f"{cfg['reports_dir']}/paper_auto{'_stocks' if stocks else ''}.json"
+    try:
+        previous = json.load(open(auto_path)).get("strategies", [])
+    except (FileNotFoundError, json.JSONDecodeError):
+        previous = []
+    deploy = choose_paper(results, cfg, previous)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     path = f"{cfg['reports_dir']}/lab_{'stocks_' if stocks else ''}{stamp}.json"
     with open(path, "w") as f:
@@ -348,34 +353,69 @@ def summarize(results):
     return sorted(out, key=lambda x: -x["median_sharpe"])
 
 
-def choose_paper(results, cfg):
-    """Promoted = passed every gate. Probation = failed exactly one gate but still looks decent.
-    Only one strategy per coin (the best one)."""
+def clear_fail(r, lab) -> str | None:
+    """Reason a strategy has CLEARLY stopped working (retire now, no second chance), else None."""
+    o, h = r["out_of_sample"], r["holdout"]
+    if r["gates_failed"] >= lab.get("clear_fail_gates", 3):
+        return f"failed {r['gates_failed']} of 7 checks"
+    if o["sharpe"] < 0:
+        return "lost money in testing"
+    if h["total_return"] < -lab.get("clear_fail_holdout", 0.03):
+        return f"recent test period {h['total_return']:+.1%}"
+    if h.get("halted"):
+        return "hit the loss limit in the recent test period"
+    return None
+
+
+def choose_paper(results, cfg, previous=None):
+    """Who trades on paper next:
+    1. PROMOTED: passed every gate (best per coin).
+    2. KEPT ON WATCH (retirement buffer): strategies already trading that no longer pass, but only
+       narrowly. They keep their slot and track record; a second miss in a row, or a clear fail, retires them.
+    3. PROBATION: near-misses (failed exactly one gate) that look decent.
+    Only one strategy per coin."""
     lab = cfg.get("lab", {})
-    def entry(r, status):
+    previous = {p["name"]: p for p in (previous or [])}
+    def entry(r, status, strikes=0, note=None):
         base = r["symbol"].split("/")[0]
         params = dict(r["recommended_params"])
         if r.get("profit_mode") and r["profit_mode"] != (cfg.get("profit") or {}).get("mode", "half"):
             params["profit_mode"] = r["profit_mode"]              # the Lab picked a different profit-taking style
-        return {"name": f"{r['strategy']}_{base}".lower(), "strategy": r["strategy"], "symbol": r["symbol"],
-                "timeframe": r["timeframe"], "params": params, "status": status,
-                "profit_mode": r.get("profit_mode"),
-                "oos_sharpe": r["out_of_sample"]["sharpe"], "oos_return": r["out_of_sample"]["total_return"],
-                "oos_max_dd": r["out_of_sample"]["max_drawdown"],
-                "oos_trades_per_year": round(r["out_of_sample"]["trades"] / max(len(r["windows"]) * 90 / 365, 0.25), 1)}
+        e = {"name": f"{r['strategy']}_{base}".lower(), "strategy": r["strategy"], "symbol": r["symbol"],
+             "timeframe": r["timeframe"], "params": params, "status": status,
+             "profit_mode": r.get("profit_mode"), "strikes": strikes,
+             "oos_sharpe": r["out_of_sample"]["sharpe"], "oos_return": r["out_of_sample"]["total_return"],
+             "oos_max_dd": r["out_of_sample"]["max_drawdown"],
+             "oos_trades_per_year": round(r["out_of_sample"]["trades"] / max(len(r["windows"]) * 90 / 365, 0.25), 1)}
+        if note:
+            e["note"] = note
+        return e
+    name_of = lambda r: f"{r['strategy']}_{r['symbol'].split('/')[0]}".lower()
     blocked = load_blocklist(cfg)
-    ranked = [r for r in sorted(results, key=lambda r: -r["out_of_sample"]["sharpe"])
-              if f"{r['strategy']}_{r['symbol'].split('/')[0]}".lower() not in blocked]
-    used, promoted, probation = set(), [], []
+    ranked = [r for r in sorted(results, key=lambda r: -r["out_of_sample"]["sharpe"]) if name_of(r) not in blocked]
+    by_name = {name_of(r): r for r in ranked}
+    used, promoted, watch, probation = set(), [], [], []
     for r in ranked:
         if r["symbol"] in used:
             continue
         if r["verdict"]["promote_to_paper"] and len(promoted) < lab.get("max_promoted", 10):
             promoted.append(entry(r, "promoted")); used.add(r["symbol"])
+    # retirement buffer: give already-trading strategies a second chance unless they clearly failed
+    for name, prev in previous.items():
+        r = by_name.get(name)
+        if r is None or r["symbol"] in used or name in blocked or r["verdict"]["promote_to_paper"]:
+            continue                       # not retested / coin taken by a better strategy / demoted / handled above
+        strikes = int(prev.get("strikes", 0)) + 1
+        why = clear_fail(r, lab)
+        if why or strikes > lab.get("max_strikes", 1) or len(watch) >= lab.get("max_watch", 10):
+            continue                       # retire
+        missed = ", ".join(k.replace("_", " ") for k, v in r["verdict"]["checks"].items() if not v)
+        watch.append(entry(r, "watch", strikes, f"kept on watch: narrowly missed ({missed}); retires if it misses again"))
+        used.add(r["symbol"])
     for r in ranked:
         if r["symbol"] in used or len(probation) >= lab.get("max_probation", 5):
             continue
         o, h = r["out_of_sample"], r["holdout"]
         if r["gates_failed"] == 1 and o["sharpe"] > 0.3 and h["total_return"] > 0:
             probation.append(entry(r, "probation")); used.add(r["symbol"])
-    return promoted + probation
+    return promoted + watch + probation
