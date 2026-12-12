@@ -48,8 +48,8 @@ def gather(store: Store, cfg: dict, hours: int = 24) -> dict:
     auto = {**_meta(cfg), **_auto(cfg)}
     pf = store.query("SELECT * FROM portfolio")
     fills = store.query("SELECT * FROM fills ORDER BY id")
-    eq_then = store.query("SELECT strategy, equity FROM equity e WHERE ts = (SELECT MAX(ts) FROM equity "
-                          "WHERE strategy = e.strategy AND ts <= ?)", (since,))
+    eq_then = store.query("SELECT e.strategy, e.equity FROM equity e JOIN (SELECT strategy, MAX(ts) m FROM equity "
+                          "WHERE ts <= ? GROUP BY strategy) x ON e.strategy = x.strategy AND e.ts = x.m", (since,))
     then = dict(zip(eq_then.strategy, eq_then.equity))
 
     strats = []
