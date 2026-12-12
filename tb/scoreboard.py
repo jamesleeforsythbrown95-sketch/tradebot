@@ -38,7 +38,9 @@ def _meta(cfg):
             pass
     for e in cfg["paper"].get("experimental") or []:
         for sym in e["symbols"]:
-            meta[f"exp_{e['strategy']}_{sym.split('/')[0]}".lower()] = {"strategy": e["strategy"], "status": "experimental"}
+            tag = f"_{e['tag']}" if e.get("tag") else ""
+            meta[f"exp_{e['strategy']}_{sym.split('/')[0]}{tag}".lower()] = {"strategy": e["strategy"], "status": "experimental",
+                                                                             "tag": e.get("tag")}
     return meta
 
 
@@ -64,7 +66,7 @@ def scoreboard(store: Store, cfg, include_retired=False) -> pd.DataFrame:
         m = meta.get(p.strategy, {})
         key = m.get("strategy") or p.strategy.rsplit("_", 1)[0]
         rows.append({
-            "Strategy": NICE_NAMES.get(key, key), "Coin": p.symbol.split("/")[0],
+            "Strategy": NICE_NAMES.get(key, key) + (" (no profit-taking)" if m.get("tag") == "hold" else ""), "Coin": p.symbol.split("/")[0],
             "Market": "Stocks" if "/" not in p.symbol else "Crypto", "Lane": m.get("status", "manual"),
             "Status": STATUS.get(p.halted, "?") + (" · holding" if p.qty > 0 else ""),
             "P&L $": eq - start, "P&L %": ret, "Trades": len(trade_rets),

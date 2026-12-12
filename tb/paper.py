@@ -178,8 +178,10 @@ class PaperTrader:
         open_ = book[(book.qty > 0) & (book.strategy != name)]   # exclude self (state not saved yet)
         if len(open_) >= risk.get("max_open_positions", 99):
             return f"portfolio already has {len(open_)} open trades (max {risk['max_open_positions']})"
-        if (open_.symbol == sym).sum() >= risk.get("max_positions_per_coin", 99):
-            other = open_[open_.symbol == sym].strategy.iloc[0]
+        # comparison twins (e.g. exp_fear_bounce_btc vs exp_fear_bounce_btc_hold) may hold the same coin
+        same = open_[(open_.symbol == sym) & ~open_.strategy.map(lambda o: o.startswith(name) or name.startswith(o))]
+        if len(same) >= risk.get("max_positions_per_coin", 99):
+            other = same.strategy.iloc[0]
             return f"{other} already holds {sym} (one strategy per coin)"
         live = book[book.halted != RETIRED]
         if len(live):
@@ -274,20 +276,20 @@ class PaperTrader:
             self._sell(p, price, "KILL SWITCH", cfg)
         elif earn:
             self._sell(p, price, earn, cfg)
-        elif p["qty"] > 0 and events.step_aside_applies(self.cfg, s["strategy"], sym):
-            ev = events.upcoming_macro(self.store, self.cfg, now)
-            if ev and self._stepped.get(s["name"]) != ev[0]:
-                self._stepped[s["name"]] = ev[0]
-                sa = self.cfg["events"]["step_aside"]
-                fee = cfg["costs"]["fee_rate"]
-                if price > p["entry_price"] * (1 + 2 * fee) and sa.get("in_profit", "tighten") == "tighten":
-                    new_stop = max(p["stop"], p["entry_price"] * (1 + 2 * fee), price * (1 - sa.get("tighten_pct", 0.01)))
-                    p["stop"] = new_stop
-                    msg = f"📅 {ev[1]} soon: {s['name']} is in profit, so its stop moved up to {_px(new_stop)} to lock it in"
-                    self.store.event("risk", s["name"], msg)
-                    alerts.send(msg)
-                else:
-                    self._sell(p, price, f"📅 stepping aside before {ev[1]}", cfg)
+        elif (p["qty"] > 0 and events.step_aside_applies(self.cfg, s["strategy"], sym)
+              and (ev := events.upcoming_macro(self.store, self.cfg, now)) and self._stepped.get(s["name"]) != ev[0]):
+            # only when big news is actually coming up (otherwise fall through to the stop/profit checks below)
+            self._stepped[s["name"]] = ev[0]
+            sa = self.cfg["events"]["step_aside"]
+            fee = cfg["costs"]["fee_rate"]
+            if price > p["entry_price"] * (1 + 2 * fee) and sa.get("in_profit", "tighten") == "tighten":
+                new_stop = max(p["stop"], p["entry_price"] * (1 + 2 * fee), price * (1 - sa.get("tighten_pct", 0.01)))
+                p["stop"] = new_stop
+                msg = f"📅 {ev[1]} soon: {s['name']} is in profit, so its stop moved up to {_px(new_stop)} to lock it in"
+                self.store.event("risk", s["name"], msg)
+                alerts.send(msg)
+            else:
+                self._sell(p, price, f"📅 stepping aside before {ev[1]}", cfg)
         elif p["qty"] > 0 and price <= p["stop"]:
             locked = p["stop"] > p["entry_price"]
             self._sell(p, price, "🔒 trailing stop hit (profit locked in)" if locked else "stop-loss hit", cfg)
