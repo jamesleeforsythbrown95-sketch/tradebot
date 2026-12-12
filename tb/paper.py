@@ -193,7 +193,8 @@ class PaperTrader:
         if len(open_) >= risk.get("max_open_positions", 99):
             return f"portfolio already has {len(open_)} open trades (max {risk['max_open_positions']})"
         # comparison twins (e.g. exp_fear_bounce_btc vs exp_fear_bounce_btc_hold) may hold the same coin
-        same = open_[(open_.symbol == sym) & ~open_.strategy.map(lambda o: o.startswith(name) or name.startswith(o))]
+        twin = open_.strategy.map(lambda o: o.startswith(name) or name.startswith(o)).astype(bool)
+        same = open_[(open_.symbol == sym) & ~twin]
         if len(same) >= risk.get("max_positions_per_coin", 99):
             other = same.strategy.iloc[0]
             return f"{other} already holds {sym} (one strategy per coin)"

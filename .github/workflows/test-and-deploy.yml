@@ -1,0 +1,37 @@
+# Safety gate for the trading bots.
+# Code is pushed to the `dev` branch. GitHub runs every test here; only if ALL pass is the code
+# moved to `main`, which is the branch your server installs every 10 minutes. A failing test
+# means the server simply keeps running the last good version.
+name: test-and-deploy
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"          # same as the server's Docker image
+          cache: pip
+      - run: pip install -r requirements.txt pytest httpx
+      - run: python -m pytest -q tests
+      - name: Deploy (move tested code to main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        run: |
+          git push origin HEAD:main
