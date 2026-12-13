@@ -30,10 +30,18 @@ def _headers():
     return {"APCA-API-KEY-ID": os.environ["ALPACA_KEY_ID"], "APCA-API-SECRET-KEY": os.environ["ALPACA_SECRET_KEY"]}
 
 
-def _get(url, params=None):
-    r = requests.get(url, headers=_headers(), params=params, timeout=30)
-    r.raise_for_status()
-    return r.json()
+def _get(url, params=None, tries=3):
+    """GET from Alpaca. Connection hiccups (timeouts, dropped connections) are retried with a short wait
+    before giving up: they were showing up as repeated 'ConnectTimeout' warnings."""
+    for k in range(tries):
+        try:
+            r = requests.get(url, headers=_headers(), params=params, timeout=(10, 60))
+            r.raise_for_status()
+            return r.json()
+        except (requests.ConnectionError, requests.Timeout):
+            if k == tries - 1:
+                raise
+            time.sleep(3 * (k + 1))
 
 
 _bad: set[str] = set()      # symbols Alpaca doesn't recognise (renamed / delisted): skipped, logged once

@@ -245,7 +245,8 @@ def claude_report(store: Store, cfg: dict, hours: int = 24) -> str:
     if sh.empty:
         L.append("none")
     for r in sh.itertuples():
-        state = f"closed {r.ret:+.2%} ({r.exit_reason})" if r.exit_ts else "open"
+        closed = r.exit_ts is not None and r.exit_ts == r.exit_ts                 # NaN = still open
+        state = (f"closed {r.ret:+.2%} ({r.exit_reason})" if r.ret == r.ret else f"closed ({r.exit_reason})") if closed else "open"
         L.append(f"- {r.strategy} {r.symbol} entry {r.entry_price:.6g} · {state} · blocked by: {r.blocked_by}")
 
     lab = d["lab"]

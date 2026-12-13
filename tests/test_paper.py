@@ -107,3 +107,34 @@ def test_rule_blocks_not_counted(trader, store, monkeypatch):
     monkeypatch.setattr(paper.PaperTrader, "_portfolio_veto", lambda self, *a, **k: "📅 big US news (CPI): no new trades")
     at(s, px)
     assert store.query("SELECT kind FROM shadow WHERE strategy='news_one'").kind[0] == "rule"
+
+
+def test_retiring_closes_open_shadow_and_report_shows_open(trader, store, monkeypatch, cfg):
+    pt, run, at, px, sig, sym = trader
+    s = run("breakout", "gone_soon")
+    monkeypatch.setattr(paper.PaperTrader, "_portfolio_veto", lambda self, *a, **k: "📅 big US news (CPI): no new trades")
+    at(s, px)
+    from tb.report import claude_report
+    assert "gone_soon" in claude_report(store, cfg, 24) and "nan" not in claude_report(store, cfg, 24).split("SHADOW")[1][:400]
+    monkeypatch.setattr(pt, "strategies", lambda: [])
+    pt.retire_dropped([])
+    sh = store.query("SELECT exit_reason, ret FROM shadow WHERE strategy='gone_soon'")
+    assert sh.exit_reason[0] == "strategy retired" and sh.ret[0] == sh.ret[0]
+
+
+def test_alpaca_retries_connection_hiccups(monkeypatch):
+    import requests
+    from tb import stocks
+    calls = {"n": 0}
+    class R:
+        def raise_for_status(self): pass
+        def json(self): return {"ok": 1}
+    def fake(*a, **k):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise requests.ConnectTimeout("slow")
+        return R()
+    monkeypatch.setattr(stocks.requests, "get", fake)
+    monkeypatch.setattr(stocks.time, "sleep", lambda s: None)
+    monkeypatch.setattr(stocks, "_headers", lambda: {})
+    assert stocks._get("https://x") == {"ok": 1} and calls["n"] == 3

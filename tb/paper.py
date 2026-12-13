@@ -489,6 +489,11 @@ class PaperTrader:
                 self._sell(p, px, "retired by the Strategy Lab", cfg_for(self.cfg, self.store, p["symbol"]))
             p["halted"] = RETIRED
             self._save(p)
+            if self._shadow_open(name):                    # don't leave a shadow trade open forever
+                t = self.store.ticker(stocks_mod.exchange_for(self.cfg, p["symbol"]), p["symbol"])
+                sh = self._shadow_open(name)
+                self._params = {}
+                self._shadow_close(name, t[1] if t else sh[1], "strategy retired", self.cfg)
             self.lanes.close(name, p["cash"] + p["qty"] * (p["entry_price"] or 0))   # lock in its result
             self.store.event("info", name, "Retired: no longer selected by the Strategy Lab")
 
