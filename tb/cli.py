@@ -179,7 +179,9 @@ def maybe_hourly_stock_lab(store, cfg, run_lab):
     reports = sorted(glob.glob(f"{cfg['reports_dir']}/lab_stockshourly_*.json"))
     age_days = (time.time() - os.path.getmtime(reports[-1])) / 86400 if reports else 1e9
     spy = store.query("SELECT COUNT(*) n FROM candles WHERE exchange='alpaca' AND symbol='SPY' AND timeframe='1h'").n[0]
-    if age_days >= cfg["lab"]["every_days"] and spy >= h.get("min_bars", 3000):
+    requested = store.control("hourly_lab_request", "0") == "1"
+    if (age_days >= cfg["lab"]["every_days"] or requested) and spy >= h.get("min_bars", 3000):
+        store.set_control("hourly_lab_request", "0")
         store.event("info", "lab", "Hourly stock Lab run started")
         run_lab(store, cfg, market="stocks_1h", progress=lab_progress(store, "running (hourly stocks): "))
         store.set_control("lab_status", "idle")
@@ -230,6 +232,11 @@ def intel_service(store, cfg):
             maybe_audit(store, cfg)
         except Exception as e:
             store.event("error", "auditor", f"{type(e).__name__}: {e}"[:300])
+        try:
+            from .research import maybe_research
+            maybe_research(store, cfg)
+        except Exception as e:
+            store.event("error", "research", f"{type(e).__name__}: {e}"[:300])
         if store.control("analyst_request", "0") == "1" and not store.control("lab_status", "idle").startswith("running"):
             store.set_control("analyst_request", "0")
             store.set_control("analyst_status", "writing")
@@ -245,7 +252,7 @@ def intel_service(store, cfg):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["universe", "backfill", "record", "stocks-record", "lab", "stock-lab", "lab-service", "intel", "audit",
-                                    "analyst", "paper", "demo-data", "demo-stocks"])
+                                    "analyst", "paper", "demo-data", "demo-stocks", "telegram", "research"])
     ap.add_argument("--config")
     ap.add_argument("--symbols", nargs="*")
     ap.add_argument("--strategies", nargs="*")
@@ -291,6 +298,12 @@ def main():
         PaperTrader(store, cfg).run_forever()
     elif a.cmd == "demo-data":
         demo_data(store, cfg)
+    elif a.cmd == "telegram":
+        from .telegram_bot import poll_forever
+        poll_forever(store, cfg)
+    elif a.cmd == "research":
+        from .research import run_research
+        print(json.dumps(run_research(store, cfg), indent=1, default=str))
 
 
 if __name__ == "__main__":

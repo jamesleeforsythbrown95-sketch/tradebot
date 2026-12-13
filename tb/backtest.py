@@ -230,6 +230,7 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, m
     market: 'crypto' (1h bars), 'stocks' (daily bars) or 'stocks_1h' (hourly bars, liquid list only)."""
     stocks = market.startswith("stocks")
     hourly = market == "stocks_1h"
+    explicit_strategies = strategies is not None
     if stocks:
         from .stocks import hourly_symbols, load_stock, symbols as stock_symbols
         from .strategies import STOCK_HOURLY_GRID, STOCK_PARAM_GRID
@@ -245,6 +246,17 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, m
         wf = dict(train_bars=504, test_bars=63, per_year=252)
     else:
         wf = {}
+    from .recipes import active as active_recipes, strategy_key
+    recipes = {strategy_key(r): r for r in active_recipes(cfg, market)}
+    if not stocks:
+        strategies = list(strategies or PARAM_GRID)
+    if recipes and not explicit_strategies:
+        strategies = list(strategies) + list(recipes)          # 🔬 research-bot recipes get tested too
+
+    def grid_for(strat):
+        if strat in recipes:
+            return {"recipe": [recipes[strat]]}
+        return grid_map[strat] if stocks else None
     tag = {"crypto": "", "stocks": "stocks_", "stocks_1h": "stockshourly_"}[market]
     auto_name = {"crypto": "paper_auto.json", "stocks": "paper_auto_stocks.json",
                  "stocks_1h": "paper_auto_stocks_1h.json"}[market]
@@ -263,7 +275,7 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, m
             skipped.append(sym)
             continue
         ccfg = stock_cfg(cfg) if stocks else cfg_for(cfg, store, sym)
-        for strat in strategies or list(PARAM_GRID):
+        for strat in strategies:
             if strat == "funding_reversion" and df["funding"].notna().mean() < 0.5:
                 continue
             if strat in ("fear_bounce", "fear_fading") and df["fng"].notna().mean() < 0.5:
@@ -273,14 +285,14 @@ def run_lab(store, cfg, symbols=None, strategies=None, tf="1h", progress=None, m
             if progress:
                 progress(msg)
             try:
-                r = walk_forward(df, strat, ccfg, tf, grid=grid_map[strat] if stocks else None, regimes=regimes, **wf)
+                r = walk_forward(df, strat, ccfg, tf, grid=grid_for(strat), regimes=regimes, **wf)
             except Exception as e:
                 store.event("warn", "lab", f"{sym} {strat}: {e}"[:300])
                 continue
             r["symbol"] = sym
             r["slippage_bps"] = ccfg["costs"]["slippage_bps"]
             r["gates_failed"] = sum(not v for v in r["verdict"]["checks"].values())
-            r = _compare_profit_modes(r, df, strat, ccfg, tf, grid_map[strat] if stocks else None, wf, regimes)
+            r = _compare_profit_modes(r, df, strat, ccfg, tf, grid_for(strat), wf, regimes)
             results.append(r)
             o = r["out_of_sample"]
             print(f"      OOS {o['total_return']:+.1%}  sharpe {o['sharpe']:.2f}  maxDD {o['max_drawdown']:.1%}"

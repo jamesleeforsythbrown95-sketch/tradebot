@@ -205,6 +205,17 @@ def claude_report(store: Store, cfg: dict, hours: int = 24) -> str:
     L += _lanes_lines(store, cfg)
     L += _regime_lines(store, cfg)
     try:
+        from .recipes import load_book
+        book = load_book(cfg)
+        if book:
+            L += ["", "== 🔬 RESEARCH BOT RECIPES =="] + [
+                f"[{r.get('status', 'active')}] {r['market']} '{r['name']}' ({r.get('created', '')}): {r.get('idea', '')}"
+                + (f" -> passed on {', '.join(r['last_result']['passed_on']) or 'none'}, best Sharpe "
+                   f"{r['last_result']['best']['sharpe']:.2f}" if r.get("last_result") else " -> not tested yet")
+                for r in book[-12:]]
+    except Exception as e:                                       # noqa: BLE001
+        L += ["", f"(research section unavailable: {type(e).__name__})"]
+    try:
         from .road import road_text
         L += ["", "== 🏁 ROAD TO REAL MONEY (strategies on the money side) =="] + road_text(store, cfg)
     except Exception as e:                                       # noqa: BLE001

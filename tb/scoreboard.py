@@ -69,7 +69,8 @@ def scoreboard(store: Store, cfg, include_retired=False) -> pd.DataFrame:
         m = meta.get(p.strategy, {})
         key = m.get("strategy") or p.strategy.rsplit("_", 1)[0]
         rows.append({
-            "Strategy": NICE_NAMES.get(key, key) + (" (no profit-taking)" if m.get("tag") == "hold"
+            "Strategy": ("🔬 " + ((m.get("params") or {}).get("recipe") or {}).get("name", key)) if key.startswith("recipe_") else
+                        NICE_NAMES.get(key, key) + (" (no profit-taking)" if m.get("tag") == "hold"
                                                     else " (hourly)" if p.strategy.endswith("_1h") else ""), "Coin": p.symbol.split("/")[0],
             "Market": "Stocks" if "/" not in p.symbol else "Crypto", "Lane": m.get("status", "manual"),
             "Status": STATUS.get(p.halted, "?") + (" · holding" if p.qty > 0 else ""),

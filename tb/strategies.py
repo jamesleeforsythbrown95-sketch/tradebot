@@ -217,6 +217,9 @@ def regime_filter(df, kind):
 
 def make_target(name, df, params):
     p = dict(params or {})
+    if name.startswith("recipe_"):                       # 🔬 research-bot recipe: data, not code
+        from .recipes import recipe_target
+        return recipe_target(df, p["recipe"])
     regime = p.pop("regime", None)
     p.pop("profit_exits", None)                          # profit-taking options, not strategy parameters
     p.pop("profit_mode", None)

@@ -179,6 +179,9 @@ def _label(name, meta, sym_of):
         if name.startswith(nk + "_") or name.startswith("exp_" + nk + "_"):
             k = nk
             break
+    rec = ((meta.get(name) or {}).get("params") or {}).get("recipe")
+    if rec:
+        return f"🔬 {rec.get('name', name)} · {sym_of.get(name, '').split('/')[0]}"
     sym = sym_of.get(name, "")
     extra = " (no profit-taking)" if name.endswith("_hold") else " (hourly)" if name.endswith("_1h") else ""
     return f"{NICE_NAMES.get(k, k)}{extra} · {sym.split('/')[0]}"
