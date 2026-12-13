@@ -320,7 +320,12 @@ def intel():
     fng = store.metric("MARKET", "fng", now_ms() - 90 * 86_400_000)
     nf = news_feed(store, hours=72, limit=40)
     text, when = latest_review(cfg)
-    return {"mood": mood(store, cfg),
+    try:
+        from tb.regime import current
+        regime = {"crypto": current(store, cfg, "crypto"), "stocks": current(store, cfg, "stocks")}
+    except Exception:                                            # noqa: BLE001
+        regime = {}
+    return {"regime": regime, "mood": mood(store, cfg),
             "fng": [{"t": int(r.ts), "v": int(r.value)} for r in fng.itertuples()],
             "smart": smart_money_table(store, [u["symbol"] for u in store.universe()]),
             "news": [{"ts": int(r.ts), "source": r.source, "title": r.title, "link": r.link, "score": int(r.score),
