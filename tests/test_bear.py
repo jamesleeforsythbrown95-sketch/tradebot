@@ -50,3 +50,14 @@ def test_lab_reports_bear_results(cfg, store):
     path, results = run_lab(store, cfg, strategies=["breakout"])
     assert results and "by_regime" in results[0]
     assert set(results[0]["by_regime"]) <= {"bull", "bear", "sideways", "unknown"}
+
+
+def test_trips_by_regime_handles_unlabelled_old_trades():
+    from tb.trades import trips_by_regime
+    f = pd.DataFrame([dict(side="buy", qty=1, price=100, fee=0, regime=np.nan),
+                      dict(side="sell", qty=1, price=110, fee=0, regime=None),
+                      dict(side="buy", qty=1, price=100, fee=0, regime="bear"),
+                      dict(side="sell", qty=1, price=90, fee=0, regime=None)])
+    out = trips_by_regime(f)
+    assert set(out) == {"unknown", "bear"}
+    sorted(out.items())                                   # mixed labels must sort (was a TypeError)

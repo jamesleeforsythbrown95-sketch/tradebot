@@ -34,7 +34,9 @@ def trips_by_regime(fills) -> dict:
         fee = float(getattr(r, "fee", 0) or 0)
         q = float(r.qty or 0)
         if r.side == "buy":
-            reg, cost, proceeds, open_qty = (getattr(r, "regime", "") or "unknown"), q * r.price + fee, 0.0, q
+            g = getattr(r, "regime", "")
+            reg = g if isinstance(g, str) and g else "unknown"       # old trades have no label (NULL -> NaN)
+            cost, proceeds, open_qty = q * r.price + fee, 0.0, q
         elif open_qty > 1e-12:
             proceeds += q * r.price - fee
             open_qty -= q
